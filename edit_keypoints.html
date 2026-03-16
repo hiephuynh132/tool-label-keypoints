@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chỉnh sửa Keypoints COCO 133</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #1a1a1a; color: #e0e0e0; }
+    .layout { display: flex; height: 100vh; overflow: hidden; }
+    .sidebar { width: 280px; background: #252525; border-right: 1px solid #333; display: flex; flex-direction: column; }
+    .sidebar h2 { margin: 12px 16px; font-size: 1rem; }
+    .sidebar input, .sidebar select, .sidebar button { margin: 6px 12px; padding: 8px 12px; border-radius: 6px; border: 1px solid #444; background: #333; color: #e0e0e0; }
+    .sidebar label { margin: 8px 12px 0; font-size: 0.85rem; color: #999; }
+    .img-list { flex: 1; overflow-y: auto; padding: 8px; }
+    .img-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; }
+    .img-row:hover { background: #333; }
+    .img-row.active { background: #0d6efd; color: #fff; }
+    .img-row input[type=checkbox] { flex-shrink: 0; cursor: pointer; }
+    .img-row .img-label { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+    .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .toolbar { padding: 8px 16px; background: #252525; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .toolbar button { padding: 8px 16px; border-radius: 6px; border: none; cursor: pointer; font-weight: 500; }
+    .btn-save { background: #0d6efd; color: #fff; }
+    .btn-save:hover { background: #0b5ed7; }
+    .btn-save:disabled { opacity: 0.5; cursor: not-allowed; }
+    .view-options { display: flex; gap: 8px; align-items: center; }
+    .view-options label { display: flex; align-items: center; gap: 4px; font-size: 0.9rem; cursor: pointer; }
+    .canvas-area { flex: 1; display: flex; overflow: hidden; }
+    .canvas-wrap { flex: 1; overflow: auto; padding: 16px; display: flex; justify-content: center; align-items: flex-start; }
+    #canvas { display: block; background: #111; cursor: crosshair; }
+    .reference-panel { width: 260px; flex-shrink: 0; background: #252525; border-left: 1px solid #333; display: flex; flex-direction: column; overflow: hidden; }
+    .reference-panel h3 { margin: 8px 12px; font-size: 0.9rem; color: #aaa; }
+    .reference-panel img { width: 100%; height: auto; object-fit: contain; max-height: 100%; }
+    .reference-panel .ref-wrap { flex: 1; overflow: auto; padding: 8px; display: flex; justify-content: center; align-items: flex-start; }
+    .info { padding: 4px 16px; font-size: 0.8rem; color: #888; }
+    .label-panel { position: absolute; right: 16px; top: 60px; max-width: 220px; max-height: 60vh; overflow-y: auto; background: #252525; border: 1px solid #444; border-radius: 8px; padding: 12px; font-size: 0.8rem; }
+    .label-panel h4 { margin: 0 0 8px; }
+    .label-panel .kp-row { padding: 4px 0; border-bottom: 1px solid #333; }
+    .label-panel .kp-row.highlight { background: #0d6efd33; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div class="sidebar">
+      <h2>Keypoints Editor</h2>
+      <label>Run (outputs_json)</label>
+      <select id="runSelect"><option value="">-- Chọn run --</option></select>
+      <label>Ảnh (chọn để lưu)</label>
+      <div style="display:flex;gap:6px;margin:4px 12px;">
+        <button type="button" id="btnSelectAll" style="padding:4px 10px;font-size:0.8rem;background:#333;color:#e0e0e0;border:1px solid #444;border-radius:4px;cursor:pointer">Chọn hết</button>
+        <button type="button" id="btnClearTicks" style="padding:4px 10px;font-size:0.8rem;background:#333;color:#e0e0e0;border:1px solid #444;border-radius:4px;cursor:pointer">Bỏ chọn hết</button>
+      </div>
+      <div class="img-list" id="imgList"></div>
+      <label>Folder lưu (path tuyệt đối)</label>
+      <input type="text" id="outputDir" placeholder="/path/tuyệt/đối/đến/folder" title="Bên trong sẽ tạo 2 folder: image (ảnh), label (keypoints JSON)" />
+      <button class="btn-save" id="btnSave">Lưu ảnh hiện tại</button>
+      <button class="btn-save" id="btnSaveSelected" style="background:#198754">Lưu các ảnh đã chọn</button>
+    </div>
+    <div class="main">
+      <div class="toolbar">
+        <button class="btn-save" id="btnSaveTop">Lưu</button>
+        <div class="view-options">
+          <label><input type="checkbox" id="showSkeleton" checked /> Skeleton (B)</label>
+          <label><input type="checkbox" id="showLabels" /> ID (K)</label>
+          <span>Filter: <span id="filterLabel">all</span> (M)</span>
+          <label>Tick KP: <input type="number" id="tickStart" min="0" max="132" value="0" style="width:42px" />–<input type="number" id="tickEnd" min="0" max="132" value="132" style="width:42px" /></label>
+        </div>
+        <span id="status"></span>
+      </div>
+      <div class="canvas-area">
+        <div class="canvas-wrap">
+          <canvas id="canvas"></canvas>
+        </div>
+        <div class="reference-panel">
+          <h3>Đối chiếu KP</h3>
+          <div class="ref-wrap">
+            <img id="referenceImage" src="/api/reference_image" alt="Tham chiếu keypoints" />
+          </div>
+        </div>
+      </div>
+      <div class="info" id="info">A/D: ảnh trước/sau | Tab: KP tiếp/trước | B: skeleton, K: ID, M: filter | Z/F: zoom | Shift+Click: đặt KP | Backspace: xóa | Ctrl+Z/Y: undo/redo</div>
+    </div>
+    <div class="label-panel" id="labelPanel" style="display:none">
+      <h4>Keypoint <span id="kpIndex"></span></h4>
+      <div id="kpCoords"></div>
+    </div>
+  </div>
+
+  <script>
+    const COCO133_NAMES = [
+      'nose','left_eye','right_eye','left_ear','right_ear','left_shoulder','right_shoulder',
+      'left_elbow','right_elbow','left_wrist','right_wrist','left_hip','right_hip',
+      'left_knee','right_knee','left_ankle','right_ankle',
+      ...Array.from({length:6}, (_,i)=>'foot_'+i),
+      ...Array.from({length:68}, (_,i)=>'face_'+i),
+      ...Array.from({length:21}, (_,i)=>'left_hand_'+i),
+      ...Array.from({length:21}, (_,i)=>'right_hand_'+i)
+    ];
+    const BODY_SKELETON = [
+      [0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[11,12],[5,11],[6,12],[11,13],[13,15],[12,14],[14,16]
+    ];
+    const BODY_BONE_COLORS = [
+      'hsl(0,85%,55%)','hsl(30,85%,55%)','hsl(60,85%,55%)','hsl(90,85%,55%)','hsl(120,85%,55%)','hsl(150,85%,55%)',
+      'hsl(180,85%,55%)','hsl(210,85%,55%)','hsl(240,85%,55%)','hsl(270,85%,55%)','hsl(300,85%,55%)','hsl(330,85%,55%)',
+      'hsl(15,85%,60%)','hsl(45,85%,60%)','hsl(75,85%,60%)','hsl(105,85%,60%)'
+    ];
+    const HAND_SKELETON = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [0,9],[9,10],[10,11],[11,12],
+      [0,13],[13,14],[14,15],[15,16],
+      [0,17],[17,18],[18,19],[19,20]
+    ];
+    const FINGER_COLORS = ['hsl(0,90%,55%)', 'hsl(45,90%,55%)', 'hsl(90,90%,55%)', 'hsl(180,90%,55%)', 'hsl(270,90%,55%)'];
+    const FINGER_FOR_EDGE = [0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3, 4,4,4,4];
+    const NUM_KEYPOINTS = 133;
+    const HIT_RADIUS = 10;
+    const KP_COLORS = Array.from({ length: NUM_KEYPOINTS }, (_, i) => {
+      const h = (i * 137.508) % 360;
+      const s = 70 + (i % 3) * 10;
+      const l = 50 + (i % 5) * 4;
+      return 'hsl(' + h + ', ' + s + '%, ' + l + '%)';
+    });
+    const FILTER_RANGES = { all: [0, 133], body: [0, 17], face: [23, 91], hand: [91, 133] };
+
+    let config = { run: '', keypoints_dir: '', images_dir: '', output_dir: '' };
+    let runs = [];
+    let images = [];
+    let currentImageId = null;
+    let selectedToSave = new Set();
+    let keypointsData = null;
+    let keypoints2d = [];
+    let imgElement = null;
+    let scale = 1, offsetX = 0, offsetY = 0;
+    let zoomLevel = 1;
+    const ZOOM_MIN = 0.2, ZOOM_MAX = 5;
+    let canvasEl, ctx;
+    let draggedIndex = -1;
+    let selectedIndex = -1;
+    let filterMode = 'all';
+    let currentImageIndex = 0;
+    const UNDO_MAX = 50;
+    let undoStack = [];
+    let redoStack = [];
+    let pushedUndoThisDrag = false;
+
+    function $id(id) { return document.getElementById(id); }
+    function setStatus(t) { $id('status').textContent = t; }
+    function getFilterRange() { const r = FILTER_RANGES[filterMode]; return { start: r[0], end: r[1] }; }
+    function updateFilterLabel() { $id('filterLabel').textContent = filterMode; }
+    function pushUndo() {
+      undoStack.push(JSON.stringify(keypoints2d.slice(0)));
+      if (undoStack.length > UNDO_MAX) undoStack.shift();
+      redoStack = [];
+    }
+    function undo() {
+      if (!undoStack.length) return;
+      redoStack.push(JSON.stringify(keypoints2d.slice(0)));
+      keypoints2d = JSON.parse(undoStack.pop());
+      redraw();
+      if (selectedIndex >= 0) showLabelPanel(selectedIndex);
+      setStatus('Undo');
+    }
+    function redo() {
+      if (!redoStack.length) return;
+      undoStack.push(JSON.stringify(keypoints2d.slice(0)));
+      keypoints2d = JSON.parse(redoStack.pop());
+      redraw();
+      if (selectedIndex >= 0) showLabelPanel(selectedIndex);
+      setStatus('Redo');
+    }
+    function cycleFilter() {
+      const modes = ['all', 'body', 'face', 'hand'];
+      filterMode = modes[(modes.indexOf(filterMode) + 1) % modes.length];
+      updateFilterLabel();
+      redraw();
+      setStatus('Filter: ' + filterMode);
+    }
+    function showLabelPanel(idx) {
+      const p = $id('labelPanel');
+      if (idx < 0) { p.style.display = 'none'; return; }
+      p.style.display = 'block';
+      $id('kpIndex').textContent = idx + ' - ' + (COCO133_NAMES[idx] || '');
+      const i = idx * 3;
+      $id('kpCoords').innerHTML = `x: ${keypoints2d[i]?.toFixed(1) ?? '-'}  y: ${keypoints2d[i+1]?.toFixed(1) ?? '-'}  conf: ${keypoints2d[i+2]?.toFixed(3) ?? '-'}`;
+    }
+
+    function runParam() { return config.run ? '?run=' + encodeURIComponent(config.run) : ''; }
+    async function loadRuns() {
+      const r = await fetch('/api/runs');
+      const data = await r.json();
+      runs = data.runs || [];
+      const sel = $id('runSelect');
+      sel.innerHTML = '<option value="">-- Chọn run --</option>' + runs.map(r => '<option value="'+r+'">'+r+'</option>').join('');
+      sel.onchange = () => { config.run = sel.value; loadConfigThenImages(); };
+    }
+    async function loadConfig() {
+      if (!config.run) return;
+      const r = await fetch('/api/config' + runParam());
+      const c = await r.json();
+      config = { ...config, ...c };
+      const absPath = c.default_output_absolute || c.output_dir || '';
+      if (absPath && !$id('outputDir').value) $id('outputDir').value = absPath;
+    }
+    async function loadConfigThenImages() {
+      await loadConfig();
+      await loadImages();
+    }
+    async function loadImages() {
+      if (!config.run) { $id('imgList').innerHTML = ''; return; }
+      const r = await fetch('/api/images' + runParam());
+      const data = await r.json();
+      if (data.error) { setStatus(data.error); $id('imgList').innerHTML = ''; return; }
+      images = data.images || [];
+      const list = $id('imgList');
+      list.innerHTML = '';
+      images.forEach(id => {
+        const div = document.createElement('div');
+        div.className = 'img-row';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = selectedToSave.has(id);
+        cb.onclick = (e) => {
+          e.stopPropagation();
+          const wasTwo = selectedToSave.size === 2;
+          if (cb.checked) selectedToSave.add(id);
+          else selectedToSave.delete(id);
+          if (cb.checked && selectedToSave.size === 2 && !wasTwo) {
+            const ids = [...selectedToSave];
+            const i1 = images.indexOf(ids[0]), i2 = images.indexOf(ids[1]);
+            if (i1 >= 0 && i2 >= 0) {
+              const minI = Math.min(i1, i2), maxI = Math.max(i1, i2);
+              selectedToSave = new Set(images.slice(minI, maxI + 1));
+              requestAnimationFrame(() => {
+                refreshImgListCheckboxes();
+                setStatus('Đã chọn range ' + selectedToSave.size + ' ảnh (' + minI + '–' + maxI + ')');
+              });
+            }
+          }
+        };
+        const label = document.createElement('span');
+        label.className = 'img-label';
+        label.textContent = id;
+        label.onclick = () => selectImage(id);
+        div.appendChild(cb);
+        div.appendChild(label);
+        div.onclick = (e) => { if (e.target === cb) return; selectImage(id); };
+        list.appendChild(div);
+      });
+      if (images.length && !currentImageId) selectImage(images[0]);
+    }
+    function refreshImgListCheckboxes() {
+      const list = $id('imgList');
+      if (!list) return;
+      list.querySelectorAll('.img-row').forEach(row => {
+        const label = row.querySelector('.img-label');
+        const cb = row.querySelector('input[type=checkbox]');
+        if (!label || !cb) return;
+        const id = (label.textContent || '').trim();
+        cb.checked = selectedToSave.has(id);
+      });
+    }
+    async function selectImage(imageId) {
+      const idx = images.indexOf(imageId);
+      if (idx >= 0) currentImageIndex = idx;
+      currentImageId = imageId;
+      document.querySelectorAll('.img-row').forEach(el => { el.classList.toggle('active', el.querySelector('.img-label')?.textContent === imageId); });
+      setStatus('Đang tải...');
+      imgElement = new Image();
+      imgElement.crossOrigin = 'anonymous';
+      imgElement.src = '/api/image/' + encodeURIComponent(imageId) + runParam();
+      await new Promise((res, rej) => {
+        imgElement.onload = res;
+        imgElement.onerror = rej;
+      });
+      const r = await fetch('/api/keypoints/' + encodeURIComponent(imageId) + runParam());
+      const data = await r.json();
+      if (data.error) {
+        keypointsData = null;
+        keypoints2d = new Array(NUM_KEYPOINTS * 3).fill(0);
+        setStatus('Chưa có keypoints: ' + data.error);
+      } else {
+        keypointsData = data;
+        keypoints2d = Array.isArray(data.keypoints_2d) ? [...data.keypoints_2d] : [];
+        if (keypoints2d.length !== NUM_KEYPOINTS * 3) keypoints2d = keypoints2d.slice(0, NUM_KEYPOINTS * 3);
+        while (keypoints2d.length < NUM_KEYPOINTS * 3) keypoints2d.push(0);
+        setStatus('Đã tải ' + imageId);
+      }
+      draggedIndex = selectedIndex = -1;
+      zoomLevel = 1;
+      undoStack = [];
+      redoStack = [];
+      showLabelPanel(-1);
+      redraw();
+    }
+    function imageToCanvas(x, y) {
+      return { x: x * scale + offsetX, y: y * scale + offsetY };
+    }
+    function canvasToImage(cx, cy) {
+      return { x: (cx - offsetX) / scale, y: (cy - offsetY) / scale };
+    }
+    function getKeypointXY(i) {
+      const j = i * 3;
+      return { x: keypoints2d[j], y: keypoints2d[j + 1], conf: keypoints2d[j + 2] };
+    }
+    function setKeypointXY(i, x, y) {
+      const j = i * 3;
+      keypoints2d[j] = x;
+      keypoints2d[j + 1] = y;
+      if (keypoints2d[j + 2] === 0) keypoints2d[j + 2] = 1;
+    }
+    function hitTest(cx, cy) {
+      const { start, end } = getFilterRange();
+      for (let i = start; i < end; i++) {
+        const { x, y, conf } = getKeypointXY(i);
+        if (conf <= 0) continue;
+        const p = imageToCanvas(x, y);
+        const d = Math.hypot(cx - p.x, cy - p.y);
+        if (d <= HIT_RADIUS) return i;
+      }
+      return -1;
+    }
+    function redraw() {
+      if (!canvasEl || !imgElement) return;
+      const cw = canvasEl.width, ch = canvasEl.height;
+      const iw = imgElement.naturalWidth, ih = imgElement.naturalHeight;
+      const baseScale = Math.min(cw / iw, ch / ih);
+      scale = baseScale * zoomLevel;
+      if (zoomLevel === 1) {
+        offsetX = (cw - iw * scale) / 2;
+        offsetY = (ch - ih * scale) / 2;
+      }
+      ctx.fillStyle = '#111';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.save();
+      ctx.translate(offsetX, offsetY);
+      ctx.scale(scale, scale);
+      ctx.drawImage(imgElement, 0, 0);
+      ctx.restore();
+
+      const showSkeleton = $id('showSkeleton').checked;
+      const showLabels = $id('showLabels').checked;
+      const tickFrom = Math.max(0, Math.min(132, parseInt($id('tickStart').value) || 0));
+      const tickTo = Math.max(0, Math.min(132, parseInt($id('tickEnd').value) || 132));
+      const { start: rangeStart, end: rangeEnd } = getFilterRange();
+
+      if (showSkeleton) {
+        ctx.save();
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        BODY_SKELETON.forEach(([a, b], i) => {
+          if (a >= rangeEnd || b >= rangeEnd) return;
+          const pa = getKeypointXY(a), pb = getKeypointXY(b);
+          if (pa.conf <= 0 || pb.conf <= 0) return;
+          const ca = imageToCanvas(pa.x, pa.y), cb = imageToCanvas(pb.x, pb.y);
+          ctx.strokeStyle = BODY_BONE_COLORS[i] || 'rgba(0,220,80,0.9)';
+          ctx.beginPath();
+          ctx.moveTo(ca.x, ca.y);
+          ctx.lineTo(cb.x, cb.y);
+          ctx.stroke();
+        });
+        [91, 112].forEach(handOffset => {
+          HAND_SKELETON.forEach(([la, lb], ei) => {
+            const a = handOffset + la, b = handOffset + lb;
+            if (a >= rangeEnd || b >= rangeEnd) return;
+            const pa = getKeypointXY(a), pb = getKeypointXY(b);
+            if (pa.conf <= 0 || pb.conf <= 0) return;
+            const ca = imageToCanvas(pa.x, pa.y), cb = imageToCanvas(pb.x, pb.y);
+            ctx.strokeStyle = FINGER_COLORS[FINGER_FOR_EDGE[ei]] || 'rgba(200,150,80,0.9)';
+            ctx.beginPath();
+            ctx.moveTo(ca.x, ca.y);
+            ctx.lineTo(cb.x, cb.y);
+            ctx.stroke();
+          });
+        });
+        ctx.restore();
+      }
+      for (let i = rangeStart; i < rangeEnd; i++) {
+        const { x, y, conf } = getKeypointXY(i);
+        if (conf <= 0) continue;
+        const p = imageToCanvas(x, y);
+        const isSel = i === selectedIndex || i === draggedIndex;
+        ctx.fillStyle = isSel ? '#ff0' : (KP_COLORS[i] || '#0f0');
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, isSel ? 8 : 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = isSel ? 2 : 1;
+        ctx.stroke();
+        const showTick = (i >= tickFrom && i <= tickTo);
+        if (showLabels || showTick) {
+          ctx.fillStyle = '#fff';
+          ctx.font = showTick ? '11px sans-serif' : '10px sans-serif';
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 2;
+          const txt = i.toString();
+          ctx.strokeText(txt, p.x + 6, p.y - 6);
+          ctx.fillText(txt, p.x + 6, p.y - 6);
+        }
+      }
+    }
+    function resizeCanvas() {
+      const wrap = canvasEl.parentElement;
+      const w = wrap.clientWidth, h = wrap.clientHeight;
+      if (canvasEl.width !== w || canvasEl.height !== h) {
+        canvasEl.width = w;
+        canvasEl.height = h;
+        redraw();
+      }
+    }
+    function onPointerDown(e) {
+      const rect = canvasEl.getBoundingClientRect();
+      const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+      if (e.shiftKey && selectedIndex >= 0) {
+        const { x, y } = canvasToImage(cx, cy);
+        pushUndo();
+        setKeypointXY(selectedIndex, x, y);
+        showLabelPanel(selectedIndex);
+        redraw();
+        return;
+      }
+      const idx = hitTest(cx, cy);
+      if (idx >= 0) {
+        draggedIndex = idx;
+        selectedIndex = idx;
+        pushedUndoThisDrag = false;
+        showLabelPanel(idx);
+        redraw();
+      } else {
+        selectedIndex = -1;
+        showLabelPanel(-1);
+        redraw();
+      }
+    }
+    function onPointerMove(e) {
+      const rect = canvasEl.getBoundingClientRect();
+      const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+      if (draggedIndex >= 0) {
+        if (!pushedUndoThisDrag) { pushUndo(); pushedUndoThisDrag = true; }
+        const { x, y } = canvasToImage(cx, cy);
+        setKeypointXY(draggedIndex, x, y);
+        showLabelPanel(draggedIndex);
+        redraw();
+      }
+    }
+    function onPointerUp() {
+      draggedIndex = -1;
+      redraw();
+    }
+    function goPrevFrame(step = 1) {
+      if (!images.length) return;
+      currentImageIndex = Math.max(0, currentImageIndex - step);
+      selectImage(images[currentImageIndex]);
+    }
+    function goNextFrame(step = 1) {
+      if (!images.length) return;
+      currentImageIndex = Math.min(images.length - 1, currentImageIndex + step);
+      selectImage(images[currentImageIndex]);
+    }
+    function zoomFit() {
+      zoomLevel = 1;
+      redraw();
+      setStatus('Fit');
+    }
+    function zoomInOut(delta) {
+      if (!imgElement || !canvasEl) return;
+      const cw = canvasEl.width, ch = canvasEl.height;
+      const iw = imgElement.naturalWidth, ih = imgElement.naturalHeight;
+      const baseScale = Math.min(cw / iw, ch / ih);
+      zoomLevel = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomLevel * (delta > 0 ? 1.2 : 1/1.2)));
+      scale = baseScale * zoomLevel;
+      offsetX = (cw - iw * scale) / 2;
+      offsetY = (ch - ih * scale) / 2;
+      redraw();
+    }
+    function selectPrevNextKeypoint(delta) {
+      const { start, end } = getFilterRange();
+      const n = end - start;
+      if (n === 0) return;
+      if (selectedIndex < 0) { selectedIndex = delta > 0 ? start : end - 1; }
+      else {
+        let i = selectedIndex - start + delta;
+        i = ((i % n) + n) % n;
+        selectedIndex = start + i;
+      }
+      showLabelPanel(selectedIndex);
+      redraw();
+      setStatus('KP ' + selectedIndex);
+    }
+    function deleteSelectedKeypoint() {
+      if (selectedIndex < 0) return;
+      pushUndo();
+      setKeypointXY(selectedIndex, 0, 0);
+      keypoints2d[selectedIndex * 3 + 2] = 0;
+      showLabelPanel(selectedIndex);
+      redraw();
+      setStatus('Đã xóa KP ' + selectedIndex);
+    }
+    function onWheel(e) {
+      if (!imgElement || !canvasEl) return;
+      e.preventDefault();
+      const rect = canvasEl.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const ix = (mx - offsetX) / scale, iy = (my - offsetY) / scale;
+      const iw = imgElement.naturalWidth, ih = imgElement.naturalHeight;
+      const cw = canvasEl.width, ch = canvasEl.height;
+      const baseScale = Math.min(cw / iw, ch / ih);
+      const factor = e.deltaY > 0 ? 0.9 : 1.1;
+      zoomLevel = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomLevel * factor));
+      scale = baseScale * zoomLevel;
+      offsetX = mx - ix * scale;
+      offsetY = my - iy * scale;
+      redraw();
+    }
+    async function saveKeypoints() {
+      if (!currentImageId) { setStatus('Chưa chọn ảnh'); return; }
+      if (!config.run) { setStatus('Chọn run trước'); return; }
+      const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
+      setStatus('Đang lưu...');
+      try {
+        const r = await fetch('/api/keypoints/' + encodeURIComponent(currentImageId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            run: config.run,
+            keypoints_2d: keypoints2d,
+            keypoints_normalized: keypointsData?.keypoints_normalized,
+            output_folder: outputFolder
+          })
+        });
+        const data = await r.json();
+        if (data.error) throw new Error(data.error);
+        setStatus('Đã lưu: ' + data.saved_to);
+      } catch (err) {
+        setStatus('Lỗi: ' + err.message);
+      }
+    }
+    async function saveSelected() {
+      if (!config.run) { setStatus('Chọn run trước'); return; }
+      const ids = [...selectedToSave];
+      if (ids.length === 0) { setStatus('Chọn ít nhất một ảnh (checkbox) để lưu'); return; }
+      const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
+      setStatus('Đang lưu ' + ids.length + ' ảnh...');
+      try {
+        const current_edited = {};
+        if (currentImageId && ids.includes(currentImageId) && keypoints2d.length) {
+          current_edited[currentImageId] = { keypoints_2d: keypoints2d };
+        }
+        const r = await fetch('/api/save_batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            run: config.run,
+            output_folder: outputFolder,
+            image_ids: ids,
+            current_edited
+          })
+        });
+        const data = await r.json();
+        if (data.error) throw new Error(data.error);
+        setStatus('Đã lưu ' + data.saved.length + ' ảnh → ' + data.output_dir);
+      } catch (err) {
+        setStatus('Lỗi: ' + err.message);
+      }
+    }
+    $id('btnSave').onclick = saveKeypoints;
+    $id('btnSaveTop').onclick = saveKeypoints;
+    $id('btnSaveSelected').onclick = saveSelected;
+    $id('btnSelectAll').onclick = () => {
+      images.forEach(id => selectedToSave.add(id));
+      refreshImgListCheckboxes();
+      setStatus('Đã chọn hết ' + images.length + ' ảnh');
+    };
+    $id('btnClearTicks').onclick = () => {
+      selectedToSave.clear();
+      refreshImgListCheckboxes();
+      setStatus('Đã bỏ chọn hết');
+    };
+    $id('showSkeleton').onchange = redraw;
+    $id('showLabels').onchange = redraw;
+    $id('tickStart').onchange = redraw;
+    $id('tickEnd').onchange = redraw;
+    updateFilterLabel();
+    canvasEl = $id('canvas');
+    ctx = canvasEl.getContext('2d');
+    canvasEl.addEventListener('mousedown', onPointerDown);
+    canvasEl.addEventListener('mousemove', onPointerMove);
+    canvasEl.addEventListener('mouseup', onPointerUp);
+    canvasEl.addEventListener('mouseleave', onPointerUp);
+    canvasEl.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey && key === 'z') { e.preventDefault(); undo(); return; }
+      if (e.ctrlKey && key === 'y') { e.preventDefault(); redo(); return; }
+      if (key === 'backspace') { e.preventDefault(); deleteSelectedKeypoint(); return; }
+      if (key === 'tab') { e.preventDefault(); selectPrevNextKeypoint(e.shiftKey ? -1 : 1); return; }
+      if (key === 'b') { e.preventDefault(); $id('showSkeleton').checked = !$id('showSkeleton').checked; redraw(); return; }
+      if (key === 'k') { e.preventDefault(); $id('showLabels').checked = !$id('showLabels').checked; redraw(); return; }
+      if (key === 'm') { e.preventDefault(); cycleFilter(); return; }
+      if (key === 'f') { e.preventDefault(); zoomFit(); return; }
+      if (key === 'z') { e.preventDefault(); zoomInOut(e.shiftKey ? -1 : 1); return; }
+      if (key === 'a') { e.preventDefault(); goPrevFrame(e.shiftKey ? 10 : 1); return; }
+      if (key === 'd') { e.preventDefault(); goNextFrame(e.shiftKey ? 10 : 1); return; }
+      if (key === 'home') { e.preventDefault(); if (images.length) { currentImageIndex = 0; selectImage(images[0]); } return; }
+      if (key === 'end') { e.preventDefault(); if (images.length) { currentImageIndex = images.length - 1; selectImage(images[images.length - 1]); } return; }
+    });
+
+    (async () => {
+      await loadRuns();
+      if (runs.length) {
+        config.run = runs[0];
+        $id('runSelect').value = config.run;
+        await loadConfigThenImages();
+      }
+      resizeCanvas();
+    })();
+  </script>
+</body>
+</html>
