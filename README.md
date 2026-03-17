@@ -1,93 +1,146 @@
-# Tool Label Keypoints
+# Tool Label Keypoints (COCO WholeBody 133)
 
+Web tool để xem/chỉnh sửa keypoints COCO 133 trên ảnh hoặc video frame, rồi lưu lại JSON + ảnh đã dùng.
 
+## 1) Cài đặt
 
-## Getting started
+### [BẮT BUỘC] Python
+- Khuyên dùng Python 3.10+.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://gitlab.com/nckh-2026/tool-label-keypoints.git
-git branch -M main
-git push -uf origin main
+### [BẮT BUỘC] Cài thư viện
+```bash
+pip install flask pillow
 ```
 
-## Integrate with your tools
+### [BẮT BUỘC nếu dùng video .mp4] OpenCV
+```bash
+pip install opencv-python
+```
 
-* [Set up project integrations](https://gitlab.com/nckh-2026/tool-label-keypoints/-/settings/integrations)
+## 2) Chạy ứng dụng
 
-## Collaborate with your team
+### [BẮT BUỘC] Chạy server
+```bash
+python edit_keypoints_app.py
+```
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+Mở trình duyệt tại:
+- `http://127.0.0.1:5050`
 
-## Test and Deploy
+## 3) Cấu trúc dữ liệu hỗ trợ
 
-Use the built-in continuous integration in GitLab.
+## A. Run mode (mặc định)
+Tool đọc từ:
+- `data/outputs_json/<run>/keypoints_coco133`
+- `data/images`
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+## B. Custom mode (nhập path trên UI)
+### [BẮT BUỘC] `JSON` là parent folder
+Ví dụ:
+- `D:\...\outputs_json`
 
-***
+Tool tự suy ra keypoints theo run/id:
+- `<jsonPath>/<id>/keypoints_coco133`
 
-# Editing this README
+### `Ảnh` là optional
+1) Để trống: dùng ảnh từ
+- `<jsonPath>/<id>/images`
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+2) Nhập folder ảnh/video:
+- Nếu có file `<imagePath>/<id>.mp4` thì dùng video theo frame
+- Nếu không có mp4 thì fallback ảnh tĩnh `<imagePath>/<id>/...`
 
-## Suggestions for a good README
+3) Nhập mp4 trực tiếp hoặc template:
+- `D:/videos/D0001B.mp4`
+- `D:/videos/<id>.mp4`
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+## 4) Quy trình sử dụng nhanh (user flow)
 
-## Name
-Choose a self-explaining name for your project.
+### [BẮT BUỘC] Bước 1: Chọn nguồn dữ liệu
+- Run mode: chọn `Run` ở dropdown bên trái.
+- Custom mode: nhập `JSON` (bắt buộc), `Ảnh` (optional), bấm `Tải`.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+### [BẮT BUỘC] Bước 2: Chọn ảnh để chỉnh
+- Click tên ảnh trong danh sách.
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+### [BẮT BUỘC] Bước 3: Chỉnh keypoints
+- Kéo thả point để chỉnh.
+- `Shift + Click` đặt point đang chọn vào vị trí click.
+- `Backspace` xóa point đang chọn.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+### [BẮT BUỘC] Bước 4: Chọn thư mục output
+- Điền `outputDir` (đường dẫn tuyệt đối).
+- Tool sẽ tạo:
+  - `outputDir/label` (JSON)
+  - `outputDir/image` (ảnh tương ứng)
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+### [BẮT BUỘC] Bước 5: Lưu
+- `Lưu ảnh hiện tại` (`btnSave`) -> lưu 1 ảnh đang mở.
+- `Lưu các ảnh đã chọn` (`btnSaveSelected`) -> lưu batch theo checkbox/range.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## 5) Chọn batch bằng index range
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+Ngay dưới `Chọn hết / Bỏ chọn hết` có:
+- `Chọn theo khoảng index` (`useIndexRange`)
+- `rangeStartIdx`, `rangeEndIdx`
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+Khi bật `useIndexRange`:
+- Tool tự tick ảnh trong khoảng index.
+- Tool tự nhảy tới ảnh `rangeStartIdx`.
+- Khi đổi run/id mới, range tiếp tục được áp lại.
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+## 6) Hotkeys
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+- `A / D`: ảnh trước / sau
+- `Shift + A / Shift + D`: id(run) trước / sau
+  - Trước khi đổi id sẽ autosave theo logic `Lưu các ảnh đã chọn`
+  - Sau khi đổi id sẽ nhảy tới `rangeStartIdx` (nếu dùng range)
+- `Tab / Shift+Tab`: keypoint tiếp / trước
+- `B`: bật/tắt skeleton
+- `K`: bật/tắt ID
+- `M`: đổi filter (`all/body/face/hand`)
+- `R`: bật/tắt panel ảnh mẫu nổi
+- `Z / Shift+Z`: zoom in / out
+- `F`: fit
+- `Ctrl+Z / Ctrl+Y`: undo / redo
+- `Backspace`: xóa keypoint đang chọn
+- `Home / End`: ảnh đầu / cuối
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## 7) Ảnh mẫu tham chiếu (bubble bên phải)
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+- Bubble có thể kéo.
+- `◀ / ▶` đổi ảnh mẫu (`hand/body/face/feet`).
+- Có thể resize panel ảnh mẫu ở 2 góc dưới.
 
-## License
-For open source projects, say how it is licensed.
+Các file ảnh mẫu nên đặt cạnh `edit_keypoints_app.py`:
+- `hand.jpg`, `body.jpg`, `face.jpg`, `feet.jpg`
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+## 8) Dữ liệu được nhớ lại sau khi reload
+
+Tool lưu qua localStorage:
+- `jsonPath`
+- `imagePath`
+- `outputDir`
+- nguồn đang dùng (run/custom)
+- ảnh mẫu và kích thước panel mẫu
+
+## 9) Ghi chú quan trọng về video frame index
+
+Khi dùng mp4, tool map frame từ hậu tố index trong tên ảnh/keypoint (vd `_123`).
+Có auto-detect offset:
+- Nếu keypoints có index bắt đầu từ `0` -> offset `0`
+- Nếu không có `0` nhưng bắt đầu từ `1` -> offset `-1` (tức `_1` -> frame 0)
+
+## 10) Troubleshooting
+
+1) Bấm lưu chỉ ra JSON, không có ảnh
+- Kiểm tra `imagePath`/video path đúng chưa.
+- Kiểm tra file ảnh hoặc `<id>.mp4` có tồn tại.
+- Với custom batch, đảm bảo có ảnh được chọn (checkbox/range).
+
+2) Video không hiện frame
+- Cài `opencv-python`.
+- Kiểm tra tên `id` khớp file `<id>.mp4`.
+
+3) Đổi code xong chưa thấy cập nhật
+- Restart server `python edit_keypoints_app.py`.

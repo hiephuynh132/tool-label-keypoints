@@ -26,13 +26,21 @@
     .btn-save:disabled { opacity: 0.5; cursor: not-allowed; }
     .view-options { display: flex; gap: 8px; align-items: center; }
     .view-options label { display: flex; align-items: center; gap: 4px; font-size: 0.9rem; cursor: pointer; }
-    .canvas-area { flex: 1; display: flex; overflow: hidden; }
+    .canvas-area { flex: 1; display: flex; overflow: hidden; position: relative; }
     .canvas-wrap { flex: 1; overflow: auto; padding: 16px; display: flex; justify-content: center; align-items: flex-start; }
     #canvas { display: block; background: #111; cursor: crosshair; }
-    .reference-panel { width: 260px; flex-shrink: 0; background: #252525; border-left: 1px solid #333; display: flex; flex-direction: column; overflow: hidden; }
+    .reference-bubble { position: absolute; width: 52px; height: 52px; border-radius: 999px; border: 1px solid #4a4a4a; background: rgba(13,110,253,0.92); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.78rem; letter-spacing: 0.02em; z-index: 26; cursor: grab; user-select: none; touch-action: none; box-shadow: 0 10px 24px rgba(0,0,0,0.35); }
+    .reference-bubble.dragging { cursor: grabbing; }
+    .reference-nav { position: absolute; z-index: 27; display: flex; gap: 6px; pointer-events: auto; }
+    .reference-nav button { width: 24px; height: 24px; border-radius: 999px; border: 1px solid #4a4a4a; background: rgba(37,37,37,0.92); color: #e8e8e8; font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
+    .reference-nav button:hover { background: rgba(13,110,253,0.92); }
+    .reference-panel { position: absolute; width: 260px; height: 320px; background: rgba(37,37,37,0.72); border: 1px solid #4a4a4a; border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; z-index: 25; pointer-events: none; }
+    .reference-panel.hidden { display: none; }
     .reference-panel h3 { margin: 8px 12px; font-size: 0.9rem; color: #aaa; }
-    .reference-panel img { width: 100%; height: auto; object-fit: contain; max-height: 100%; }
-    .reference-panel .ref-wrap { flex: 1; overflow: auto; padding: 8px; display: flex; justify-content: center; align-items: flex-start; }
+    .reference-image-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 8px; }
+    .reference-panel img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+    .reference-resize-handle { position: absolute; right: 1px; bottom: 1px; width: 16px; height: 16px; border-right: 2px solid rgba(230,230,230,0.75); border-bottom: 2px solid rgba(230,230,230,0.75); border-bottom-right-radius: 6px; cursor: nwse-resize; pointer-events: auto; }
+    .reference-resize-handle.left { left: 1px; right: auto; border-right: none; border-left: 2px solid rgba(230,230,230,0.75); border-bottom-right-radius: 0; border-bottom-left-radius: 6px; cursor: nesw-resize; }
     .info { padding: 4px 16px; font-size: 0.8rem; color: #888; }
     .label-panel { position: absolute; right: 16px; top: 60px; max-width: 220px; max-height: 60vh; overflow-y: auto; background: #252525; border: 1px solid #444; border-radius: 8px; padding: 12px; font-size: 0.8rem; }
     .label-panel h4 { margin: 0 0 8px; }
@@ -51,6 +59,17 @@
         <button type="button" id="btnSelectAll" style="padding:4px 10px;font-size:0.8rem;background:#333;color:#e0e0e0;border:1px solid #444;border-radius:4px;cursor:pointer">Chọn hết</button>
         <button type="button" id="btnClearTicks" style="padding:4px 10px;font-size:0.8rem;background:#333;color:#e0e0e0;border:1px solid #444;border-radius:4px;cursor:pointer">Bỏ chọn hết</button>
       </div>
+      <div style="margin:2px 12px 8px; display:flex; flex-direction:column; gap:4px;">
+        <label style="margin:0; display:flex; align-items:center; gap:6px; color:#bbb;">
+          <input type="checkbox" id="useIndexRange" />
+          Chọn theo khoảng index
+        </label>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <input type="number" id="rangeStartIdx" min="0" value="0" style="margin:0; width:78px; padding:4px 8px;" />
+          <span style="color:#999; font-size:0.8rem;">đến</span>
+          <input type="number" id="rangeEndIdx" min="0" value="0" style="margin:0; width:78px; padding:4px 8px;" />
+        </div>
+      </div>
       <div class="img-list" id="imgList"></div>
       <label>Folder lưu (path tuyệt đối)</label>
       <input type="text" id="outputDir" placeholder="/path/tuyệt/đối/đến/folder" title="Bên trong sẽ tạo 2 folder: image (ảnh), label (keypoints JSON)" />
@@ -59,10 +78,22 @@
     </div>
     <div class="main">
       <div class="toolbar">
+        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; flex:1;">
+          <div style="display:flex; gap:6px; align-items:center; font-size:0.9rem;">
+            <label style="margin:0; color:#999; white-space:nowrap;">JSON:</label>
+            <input type="text" id="jsonPath" placeholder="JSON parent (bắt buộc)..." style="padding:6px 10px; border-radius:4px; border:1px solid #444; background:#333; color:#e0e0e0; width:220px;" />
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; font-size:0.9rem;">
+            <label style="margin:0; color:#999; white-space:nowrap;">Ảnh:</label>
+            <input type="text" id="imagePath" placeholder="Image parent hoặc .../<id>.mp4 (optional)..." style="padding:6px 10px; border-radius:4px; border:1px solid #444; background:#333; color:#e0e0e0; width:220px;" />
+          </div>
+          <button id="btnLoadPaths" style="padding:6px 12px; background:#0d6efd; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:0.9rem;">Tải</button>
+        </div>
         <button class="btn-save" id="btnSaveTop">Lưu</button>
         <div class="view-options">
           <label><input type="checkbox" id="showSkeleton" checked /> Skeleton (B)</label>
           <label><input type="checkbox" id="showLabels" /> ID (K)</label>
+          <label><input type="checkbox" id="showReference" checked /> Ảnh tay mẫu (R)</label>
           <span>Filter: <span id="filterLabel">all</span> (M)</span>
           <label>Tick KP: <input type="number" id="tickStart" min="0" max="132" value="0" style="width:42px" />–<input type="number" id="tickEnd" min="0" max="132" value="132" style="width:42px" /></label>
         </div>
@@ -72,14 +103,21 @@
         <div class="canvas-wrap">
           <canvas id="canvas"></canvas>
         </div>
-        <div class="reference-panel">
-          <h3>Đối chiếu KP</h3>
-          <div class="ref-wrap">
-            <img id="referenceImage" src="/api/reference_image" alt="Tham chiếu keypoints" />
+        <div class="reference-bubble" id="referenceBubble" title="Click để bật/tắt ảnh mẫu; kéo để di chuyển">HAND</div>
+        <div class="reference-nav" id="referenceNav" title="Đổi ảnh mẫu">
+          <button id="referencePrev" type="button" aria-label="Ảnh mẫu trước">◀</button>
+          <button id="referenceNext" type="button" aria-label="Ảnh mẫu sau">▶</button>
+        </div>
+        <div class="reference-panel" id="referencePanel">
+          <h3>Ảnh Mẫu Tay</h3>
+          <div class="reference-image-wrap">
+            <img id="referenceImage" src="/api/reference_image?name=hand.jpg" alt="Hand keypoints reference" />
           </div>
+          <div class="reference-resize-handle left" id="referenceResizeHandleLeft" title="Kéo góc để đổi kích thước"></div>
+          <div class="reference-resize-handle" id="referenceResizeHandle" title="Kéo góc để đổi kích thước"></div>
         </div>
       </div>
-      <div class="info" id="info">A/D: ảnh trước/sau | Tab: KP tiếp/trước | B: skeleton, K: ID, M: filter | Z/F: zoom | Shift+Click: đặt KP | Backspace: xóa | Ctrl+Z/Y: undo/redo</div>
+      <div class="info" id="info">A/D: ảnh trước/sau | Shift+A/D: id trước/sau | Tab: KP tiếp/trước | B: skeleton, K: ID, M: filter, R: ảnh mẫu | Z/F: zoom | Zoom & kéo chuột trái: di chuyển ảnh | Shift+Click: đặt KP | Backspace: xóa | Ctrl+Z/Y: undo/redo</div>
     </div>
     <div class="label-panel" id="labelPanel" style="display:none">
       <h4>Keypoint <span id="kpIndex"></span></h4>
@@ -116,6 +154,21 @@
     const FINGER_FOR_EDGE = [0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3, 4,4,4,4];
     const NUM_KEYPOINTS = 133;
     const HIT_RADIUS = 10;
+    const STORAGE_KEYS = {
+      jsonPath: 'kp_editor_json_path',
+      imagePath: 'kp_editor_image_path',
+      outputDir: 'kp_editor_output_dir',
+      source: 'kp_editor_source',
+      referenceFile: 'kp_editor_reference_file',
+      referencePanelW: 'kp_editor_reference_panel_w',
+      referencePanelH: 'kp_editor_reference_panel_h'
+    };
+    const REFERENCE_PRESETS = [
+      { label: 'HAND', title: 'Tay', file: 'hand.jpg' },
+      { label: 'BODY', title: 'Body', file: 'body.jpg' },
+      { label: 'FACE', title: 'Face', file: 'face.jpg' },
+      { label: 'FEET', title: 'Feet', file: 'feet.jpg' }
+    ];
     const KP_COLORS = Array.from({ length: NUM_KEYPOINTS }, (_, i) => {
       const h = (i * 137.508) % 360;
       const s = 70 + (i % 3) * 10;
@@ -125,6 +178,9 @@
     const FILTER_RANGES = { all: [0, 133], body: [0, 17], face: [23, 91], hand: [91, 133] };
 
     let config = { run: '', keypoints_dir: '', images_dir: '', output_dir: '' };
+    config.custom_mode = false;
+    config.custom_json_parent = '';
+    config.custom_image_parent = '';
     let runs = [];
     let images = [];
     let currentImageId = null;
@@ -144,9 +200,97 @@
     let undoStack = [];
     let redoStack = [];
     let pushedUndoThisDrag = false;
+    let isPanning = false;
+    let panStartX = 0;
+    let panStartY = 0;
+    let pendingViewState = null;
+    let referenceExpanded = true;
+    let bubbleX = 0;
+    let bubbleY = 0;
+    let isDraggingBubble = false;
+    let bubbleDragMoved = false;
+    let bubbleDragStartX = 0;
+    let bubbleDragStartY = 0;
+    let bubbleStartX = 0;
+    let bubbleStartY = 0;
+    let referenceIndex = 0;
+    let referencePanelWidth = 260;
+    let referencePanelHeight = 320;
+    let isResizingReference = false;
+    let resizeStartX = 0;
+    let resizeStartY = 0;
+    let resizeStartW = 0;
+    let resizeStartH = 0;
+    let resizeFromLeft = false;
+    let isSwitchingRun = false;
+    let pendingJumpToRangeStartOnRunSwitch = false;
 
     function $id(id) { return document.getElementById(id); }
     function setStatus(t) { $id('status').textContent = t; }
+    function saveCustomPathPrefs(jsonPath, imagePath) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.jsonPath, jsonPath || '');
+        localStorage.setItem(STORAGE_KEYS.imagePath, imagePath || '');
+        localStorage.setItem(STORAGE_KEYS.source, 'custom');
+      } catch (_) {}
+    }
+    function saveOutputDirPref(outputDir) {
+      try { localStorage.setItem(STORAGE_KEYS.outputDir, outputDir || ''); } catch (_) {}
+    }
+    function markRunAsLastSource() {
+      try { localStorage.setItem(STORAGE_KEYS.source, 'run'); } catch (_) {}
+    }
+    function markCustomAsLastSource() {
+      try { localStorage.setItem(STORAGE_KEYS.source, 'custom'); } catch (_) {}
+    }
+    function loadSavedPathPrefs() {
+      try {
+        const jsonPath = localStorage.getItem(STORAGE_KEYS.jsonPath) || '';
+        const imagePath = localStorage.getItem(STORAGE_KEYS.imagePath) || '';
+        const outputDir = localStorage.getItem(STORAGE_KEYS.outputDir) || '';
+        const source = localStorage.getItem(STORAGE_KEYS.source) || '';
+        const referenceFile = localStorage.getItem(STORAGE_KEYS.referenceFile) || '';
+        const referencePanelW = parseInt(localStorage.getItem(STORAGE_KEYS.referencePanelW) || '', 10);
+        const referencePanelH = parseInt(localStorage.getItem(STORAGE_KEYS.referencePanelH) || '', 10);
+        return { jsonPath, imagePath, outputDir, source, referenceFile, referencePanelW, referencePanelH };
+      } catch (_) {
+        return { jsonPath: '', imagePath: '', outputDir: '', source: '', referenceFile: '', referencePanelW: NaN, referencePanelH: NaN };
+      }
+    }
+    function saveReferencePref(file) {
+      try { localStorage.setItem(STORAGE_KEYS.referenceFile, file || ''); } catch (_) {}
+    }
+    function currentReference() {
+      return REFERENCE_PRESETS[referenceIndex] || REFERENCE_PRESETS[0];
+    }
+    function updateReferenceUI() {
+      const ref = currentReference();
+      const bubble = $id('referenceBubble');
+      const panelTitle = $id('referencePanel')?.querySelector('h3');
+      const img = $id('referenceImage');
+      if (bubble) bubble.textContent = ref.label;
+      if (panelTitle) panelTitle.textContent = 'Ảnh Mẫu ' + ref.title;
+      if (img) {
+        img.src = '/api/reference_image?name=' + encodeURIComponent(ref.file);
+        img.alt = ref.title + ' keypoints reference';
+      }
+      saveReferencePref(ref.file);
+    }
+    function changeReference(delta) {
+      const n = REFERENCE_PRESETS.length;
+      referenceIndex = (referenceIndex + delta + n) % n;
+      updateReferenceUI();
+    }
+    function selectReferenceByFile(file) {
+      const idx = REFERENCE_PRESETS.findIndex(r => r.file.toLowerCase() === (file || '').toLowerCase());
+      if (idx >= 0) referenceIndex = idx;
+    }
+    function saveReferencePanelSize(w, h) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.referencePanelW, String(w));
+        localStorage.setItem(STORAGE_KEYS.referencePanelH, String(h));
+      } catch (_) {}
+    }
     function getFilterRange() { const r = FILTER_RANGES[filterMode]; return { start: r[0], end: r[1] }; }
     function updateFilterLabel() { $id('filterLabel').textContent = filterMode; }
     function pushUndo() {
@@ -193,7 +337,126 @@
       runs = data.runs || [];
       const sel = $id('runSelect');
       sel.innerHTML = '<option value="">-- Chọn run --</option>' + runs.map(r => '<option value="'+r+'">'+r+'</option>').join('');
-      sel.onchange = () => { config.run = sel.value; loadConfigThenImages(); };
+      sel.onchange = async () => { await switchRunSelection(sel.value, false); };
+    }
+    async function loadRunsCustom() {
+      const jsonParent = $id('jsonPath').value.trim();
+      const imageParent = $id('imagePath').value.trim();
+      if (!jsonParent) { setStatus('jsonPath là bắt buộc'); return; }
+      const r = await fetch('/api/runs_custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ json_parent: jsonParent })
+      });
+      const data = await r.json();
+      if (data.error) {
+        setStatus('Lỗi: ' + data.error);
+        $id('imgList').innerHTML = '';
+        return;
+      }
+      runs = data.runs || [];
+      config.custom_mode = true;
+      config.custom_json_parent = jsonParent;
+      config.custom_image_parent = imageParent;
+      config.run = runs[0] || '';
+      const sel = $id('runSelect');
+      sel.innerHTML = '<option value="">-- Chọn id --</option>' + runs.map(id => '<option value="' + id + '">' + id + '</option>').join('');
+      sel.value = config.run;
+      markCustomAsLastSource();
+      if (!runs.length) {
+        setStatus('Không tìm thấy id trong jsonPath');
+        $id('imgList').innerHTML = '';
+        return;
+      }
+      await loadImagesCustom();
+    }
+    async function saveCurrentBeforeRunSwitch() {
+      if (!config.run) return true;
+      const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
+      saveOutputDirPref(outputFolder);
+      applyIndexRangeSelection(false);
+      const ids = [...selectedToSave];
+      if (ids.length === 0) {
+        setStatus('Chọn ít nhất một ảnh (checkbox/range) trước khi Shift+A/D');
+        return false;
+      }
+      try {
+        const current_edited = {};
+        if (currentImageId && ids.includes(currentImageId) && keypoints2d.length) {
+          current_edited[currentImageId] = { keypoints_2d: keypoints2d };
+        }
+        const isCustom = !!(config.custom_mode && config.custom_json_parent && config.run);
+        const endpoint = isCustom ? '/api/save_batch_custom' : '/api/save_batch';
+        const payload = isCustom ? {
+          json_parent: config.custom_json_parent,
+          image_parent: config.custom_image_parent || '',
+          run: config.run,
+          output_folder: outputFolder,
+          image_ids: ids,
+          current_edited
+        } : {
+          run: config.run,
+          output_folder: outputFolder,
+          image_ids: ids,
+          current_edited
+        };
+        setStatus('Autosave trước khi đổi id: ' + ids.length + ' ảnh...');
+        const r = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await r.json();
+        if (data.error) throw new Error(data.error);
+        setStatus('Đã autosave ' + (data.saved?.length || 0) + ' ảnh');
+        return true;
+      } catch (err) {
+        setStatus('Lỗi autosave khi đổi id: ' + err.message);
+        return false;
+      }
+    }
+    async function switchRunSelection(nextRun, skipAutosave = false) {
+      if (isSwitchingRun || !nextRun || nextRun === config.run) return;
+      isSwitchingRun = true;
+      try {
+        if (!skipAutosave) {
+          const ok = await saveCurrentBeforeRunSwitch();
+          if (!ok) return;
+        }
+        config.run = nextRun;
+        $id('runSelect').value = nextRun;
+        if (config.custom_mode) {
+          markCustomAsLastSource();
+          await loadImagesCustom();
+        } else {
+          markRunAsLastSource();
+          await loadConfigThenImages();
+        }
+        if (images.length) {
+          if (pendingJumpToRangeStartOnRunSwitch || $id('useIndexRange').checked) {
+            updateIndexRangeBounds();
+            const maxIdx = Math.max(0, images.length - 1);
+            const startIdx = Math.max(0, Math.min(maxIdx, parseInt($id('rangeStartIdx').value, 10) || 0));
+            await selectImageByMode(images[startIdx]);
+          } else if (!currentImageId || !images.includes(currentImageId)) {
+            await selectImageByMode(images[0]);
+          }
+        }
+      } finally {
+        pendingJumpToRangeStartOnRunSwitch = false;
+        isSwitchingRun = false;
+      }
+    }
+    async function switchRunBy(delta) {
+      const sel = $id('runSelect');
+      const opts = Array.from(sel.options).map(o => o.value).filter(Boolean);
+      if (!opts.length) return;
+      const current = sel.value || config.run || opts[0];
+      const idx = opts.indexOf(current);
+      const base = idx >= 0 ? idx : 0;
+      const nextIdx = Math.max(0, Math.min(opts.length - 1, base + delta));
+      pendingJumpToRangeStartOnRunSwitch = true;
+      await switchRunSelection(opts[nextIdx], false);
     }
     async function loadConfig() {
       if (!config.run) return;
@@ -248,6 +511,8 @@
         div.onclick = (e) => { if (e.target === cb) return; selectImage(id); };
         list.appendChild(div);
       });
+      updateIndexRangeBounds();
+      applyIndexRangeSelection(false);
       if (images.length && !currentImageId) selectImage(images[0]);
     }
     function refreshImgListCheckboxes() {
@@ -261,11 +526,49 @@
         cb.checked = selectedToSave.has(id);
       });
     }
+    function scrollActiveImageIntoView(imageId) {
+      const list = $id('imgList');
+      if (!list || !imageId) return;
+      const rows = list.querySelectorAll('.img-row');
+      for (const row of rows) {
+        const label = row.querySelector('.img-label');
+        if (label && (label.textContent || '').trim() === imageId) {
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          break;
+        }
+      }
+    }
+    function updateIndexRangeBounds() {
+      const maxIdx = Math.max(0, images.length - 1);
+      const s = $id('rangeStartIdx');
+      const e = $id('rangeEndIdx');
+      s.max = String(maxIdx);
+      e.max = String(maxIdx);
+      if (!s.value || Number.isNaN(parseInt(s.value, 10))) s.value = '0';
+      if (!e.value || Number.isNaN(parseInt(e.value, 10))) e.value = String(maxIdx);
+      const sv = Math.max(0, Math.min(maxIdx, parseInt(s.value, 10) || 0));
+      const ev = Math.max(0, Math.min(maxIdx, parseInt(e.value, 10) || maxIdx));
+      s.value = String(sv);
+      e.value = String(ev);
+    }
+    function applyIndexRangeSelection(showStatus = false) {
+      if (!$id('useIndexRange').checked) return false;
+      if (!images.length) return false;
+      updateIndexRangeBounds();
+      let start = parseInt($id('rangeStartIdx').value, 10) || 0;
+      let end = parseInt($id('rangeEndIdx').value, 10) || 0;
+      if (start > end) [start, end] = [end, start];
+      selectedToSave = new Set(images.slice(start, end + 1));
+      refreshImgListCheckboxes();
+      if (showStatus) setStatus('Đã chọn theo index: ' + start + '–' + end + ' (' + selectedToSave.size + ' ảnh)');
+      return true;
+    }
     async function selectImage(imageId) {
       const idx = images.indexOf(imageId);
       if (idx >= 0) currentImageIndex = idx;
       currentImageId = imageId;
       document.querySelectorAll('.img-row').forEach(el => { el.classList.toggle('active', el.querySelector('.img-label')?.textContent === imageId); });
+      scrollActiveImageIntoView(imageId);
       setStatus('Đang tải...');
       imgElement = new Image();
       imgElement.crossOrigin = 'anonymous';
@@ -288,7 +591,9 @@
         setStatus('Đã tải ' + imageId);
       }
       draggedIndex = selectedIndex = -1;
-      zoomLevel = 1;
+      if (!applyPendingViewStateForCurrentImage()) {
+        zoomLevel = 1;
+      }
       undoStack = [];
       redoStack = [];
       showLabelPanel(-1);
@@ -343,6 +648,7 @@
       const showLabels = $id('showLabels').checked;
       const tickFrom = Math.max(0, Math.min(132, parseInt($id('tickStart').value) || 0));
       const tickTo = Math.max(0, Math.min(132, parseInt($id('tickEnd').value) || 132));
+      const tickRangeEnabled = !(tickFrom === 0 && tickTo === 132);
       const { start: rangeStart, end: rangeEnd } = getFilterRange();
 
       if (showSkeleton) {
@@ -389,7 +695,7 @@
         ctx.strokeStyle = '#000';
         ctx.lineWidth = isSel ? 2 : 1;
         ctx.stroke();
-        const showTick = (i >= tickFrom && i <= tickTo);
+        const showTick = tickRangeEnabled && (i >= tickFrom && i <= tickTo);
         if (showLabels || showTick) {
           ctx.fillStyle = '#fff';
           ctx.font = showTick ? '11px sans-serif' : '10px sans-serif';
@@ -410,7 +716,134 @@
         redraw();
       }
     }
+    function clamp(v, lo, hi) { return Math.min(Math.max(v, lo), hi); }
+    function clampReferencePanelSize(w, h) {
+      const area = document.querySelector('.canvas-area');
+      const minW = 180, minH = 180;
+      const maxW = Math.max(minW, (area?.clientWidth || 1200) - 24);
+      const maxH = Math.max(minH, (area?.clientHeight || 900) - 24);
+      referencePanelWidth = clamp(w, minW, maxW);
+      referencePanelHeight = clamp(h, minH, maxH);
+    }
+    function applyReferencePanelSize() {
+      const panel = $id('referencePanel');
+      if (!panel) return;
+      panel.style.width = referencePanelWidth + 'px';
+      panel.style.height = referencePanelHeight + 'px';
+    }
+    function setBubblePosition(x, y) {
+      const area = document.querySelector('.canvas-area');
+      const bubble = $id('referenceBubble');
+      if (!area || !bubble) return;
+      const maxX = Math.max(0, area.clientWidth - bubble.offsetWidth - 8);
+      const maxY = Math.max(0, area.clientHeight - bubble.offsetHeight - 8);
+      bubbleX = clamp(x, 8, maxX);
+      bubbleY = clamp(y, 8, maxY);
+      bubble.style.left = bubbleX + 'px';
+      bubble.style.top = bubbleY + 'px';
+      layoutReferenceNavFromBubble();
+    }
+    function layoutReferenceNavFromBubble() {
+      const bubble = $id('referenceBubble');
+      const nav = $id('referenceNav');
+      if (!bubble || !nav) return;
+      const left = bubbleX + Math.round((bubble.offsetWidth - nav.offsetWidth) / 2);
+      const top = bubbleY + bubble.offsetHeight + 6;
+      nav.style.left = left + 'px';
+      nav.style.top = top + 'px';
+    }
+    function layoutReferencePanelFromBubble() {
+      const area = document.querySelector('.canvas-area');
+      const bubble = $id('referenceBubble');
+      const panel = $id('referencePanel');
+      if (!area || !bubble || !panel) return;
+      const gap = 10;
+      const panelW = referencePanelWidth;
+      const panelH = referencePanelHeight;
+      let left = bubbleX - panelW - gap;
+      if (left < 8) left = bubbleX + bubble.offsetWidth + gap;
+      if (left + panelW > area.clientWidth - 8) left = area.clientWidth - panelW - 8;
+      let top = bubbleY;
+      if (top + panelH > area.clientHeight - 8) top = area.clientHeight - panelH - 8;
+      top = Math.max(8, top);
+      panel.style.left = left + 'px';
+      panel.style.top = top + 'px';
+    }
+    function toggleReferencePanel() {
+      const bubble = $id('referenceBubble');
+      const nav = $id('referenceNav');
+      const panel = $id('referencePanel');
+      if (!bubble || !nav || !panel) return;
+      const visible = $id('showReference').checked;
+      bubble.style.display = visible ? 'flex' : 'none';
+      nav.style.display = visible ? 'flex' : 'none';
+      panel.classList.toggle('hidden', !(visible && referenceExpanded));
+      if (visible && !isDraggingBubble) {
+        applyReferencePanelSize();
+        layoutReferenceNavFromBubble();
+        layoutReferencePanelFromBubble();
+      }
+    }
+    function onBubblePointerDown(e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      isDraggingBubble = true;
+      bubbleDragMoved = false;
+      bubbleDragStartX = e.clientX;
+      bubbleDragStartY = e.clientY;
+      bubbleStartX = bubbleX;
+      bubbleStartY = bubbleY;
+      $id('referenceBubble').classList.add('dragging');
+    }
+    function onBubblePointerMove(e) {
+      if (!isDraggingBubble) return;
+      const dx = e.clientX - bubbleDragStartX;
+      const dy = e.clientY - bubbleDragStartY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) bubbleDragMoved = true;
+      setBubblePosition(bubbleStartX + dx, bubbleStartY + dy);
+      layoutReferencePanelFromBubble();
+    }
+    function onBubblePointerUp(e) {
+      if (!isDraggingBubble) return;
+      e.preventDefault();
+      isDraggingBubble = false;
+      $id('referenceBubble').classList.remove('dragging');
+      if (!bubbleDragMoved) {
+        referenceExpanded = !referenceExpanded;
+        toggleReferencePanel();
+      }
+    }
+    function onReferenceResizeDown(e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      isResizingReference = true;
+      resizeFromLeft = e.currentTarget && e.currentTarget.id === 'referenceResizeHandleLeft';
+      resizeStartX = e.clientX;
+      resizeStartY = e.clientY;
+      resizeStartW = referencePanelWidth;
+      resizeStartH = referencePanelHeight;
+      document.body.style.cursor = resizeFromLeft ? 'nesw-resize' : 'nwse-resize';
+    }
+    function onReferenceResizeMove(e) {
+      if (!isResizingReference) return;
+      const dx = e.clientX - resizeStartX;
+      const dy = e.clientY - resizeStartY;
+      const nextW = resizeFromLeft ? (resizeStartW - dx) : (resizeStartW + dx);
+      clampReferencePanelSize(nextW, resizeStartH + dy);
+      applyReferencePanelSize();
+      layoutReferencePanelFromBubble();
+    }
+    function onReferenceResizeUp() {
+      if (!isResizingReference) return;
+      isResizingReference = false;
+      resizeFromLeft = false;
+      document.body.style.cursor = '';
+      saveReferencePanelSize(referencePanelWidth, referencePanelHeight);
+    }
     function onPointerDown(e) {
+      if (e.button !== 0) return;
       const rect = canvasEl.getBoundingClientRect();
       const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
       if (e.shiftKey && selectedIndex >= 0) {
@@ -426,15 +859,34 @@
         draggedIndex = idx;
         selectedIndex = idx;
         pushedUndoThisDrag = false;
+        canvasEl.style.cursor = 'grabbing';
         showLabelPanel(idx);
         redraw();
       } else {
+        if (zoomLevel > 1) {
+          isPanning = true;
+          panStartX = e.clientX;
+          panStartY = e.clientY;
+          canvasEl.style.cursor = 'grabbing';
+          return;
+        }
         selectedIndex = -1;
+        canvasEl.style.cursor = 'crosshair';
         showLabelPanel(-1);
         redraw();
       }
     }
     function onPointerMove(e) {
+      if (isPanning) {
+        const dx = e.clientX - panStartX;
+        const dy = e.clientY - panStartY;
+        panStartX = e.clientX;
+        panStartY = e.clientY;
+        offsetX += dx;
+        offsetY += dy;
+        redraw();
+        return;
+      }
       const rect = canvasEl.getBoundingClientRect();
       const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
       if (draggedIndex >= 0) {
@@ -447,17 +899,48 @@
     }
     function onPointerUp() {
       draggedIndex = -1;
+      isPanning = false;
+      canvasEl.style.cursor = 'crosshair';
       redraw();
+    }
+    function captureCurrentViewState() {
+      if (!canvasEl || !imgElement || !scale) return null;
+      const cx = canvasEl.width / 2;
+      const cy = canvasEl.height / 2;
+      return {
+        zoomLevel: zoomLevel,
+        centerX: (cx - offsetX) / scale,
+        centerY: (cy - offsetY) / scale
+      };
+    }
+    function applyPendingViewStateForCurrentImage() {
+      if (!pendingViewState || !canvasEl || !imgElement) return false;
+      const iw = imgElement.naturalWidth, ih = imgElement.naturalHeight;
+      const cw = canvasEl.width, ch = canvasEl.height;
+      if (!iw || !ih || !cw || !ch) return false;
+      const baseScale = Math.min(cw / iw, ch / ih);
+      zoomLevel = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, pendingViewState.zoomLevel || 1));
+      scale = baseScale * zoomLevel;
+      offsetX = cw / 2 - pendingViewState.centerX * scale;
+      offsetY = ch / 2 - pendingViewState.centerY * scale;
+      pendingViewState = null;
+      return true;
+    }
+    function selectImageByMode(imageId) {
+      if (config.custom_mode) return selectImageCustom(imageId);
+      return selectImage(imageId);
     }
     function goPrevFrame(step = 1) {
       if (!images.length) return;
+      pendingViewState = captureCurrentViewState();
       currentImageIndex = Math.max(0, currentImageIndex - step);
-      selectImage(images[currentImageIndex]);
+      selectImageByMode(images[currentImageIndex]);
     }
     function goNextFrame(step = 1) {
       if (!images.length) return;
+      pendingViewState = captureCurrentViewState();
       currentImageIndex = Math.min(images.length - 1, currentImageIndex + step);
-      selectImage(images[currentImageIndex]);
+      selectImageByMode(images[currentImageIndex]);
     }
     function zoomFit() {
       zoomLevel = 1;
@@ -516,47 +999,84 @@
     }
     async function saveKeypoints() {
       if (!currentImageId) { setStatus('Chưa chọn ảnh'); return; }
-      if (!config.run) { setStatus('Chọn run trước'); return; }
+      
       const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
+      saveOutputDirPref(outputFolder);
       setStatus('Đang lưu...');
+      
       try {
-        const r = await fetch('/api/keypoints/' + encodeURIComponent(currentImageId), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            run: config.run,
-            keypoints_2d: keypoints2d,
-            keypoints_normalized: keypointsData?.keypoints_normalized,
-            output_folder: outputFolder
-          })
-        });
-        const data = await r.json();
-        if (data.error) throw new Error(data.error);
-        setStatus('Đã lưu: ' + data.saved_to);
+        // Check if using custom paths or run
+        if (config.custom_mode && config.custom_json_parent && config.run) {
+          // Using custom paths
+          const r = await fetch('/api/keypoints_custom/' + encodeURIComponent(currentImageId) + '/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              json_parent: config.custom_json_parent,
+              image_parent: config.custom_image_parent || '',
+              run: config.run,
+              output_dir: outputFolder,
+              keypoints_2d: keypoints2d,
+              keypoints_normalized: keypointsData?.keypoints_normalized
+            })
+          });
+          const data = await r.json();
+          if (data.error) throw new Error(data.error);
+          setStatus('Đã lưu: ' + data.saved_to);
+        } else if (config.run) {
+          // Using run
+          const r = await fetch('/api/keypoints/' + encodeURIComponent(currentImageId), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              run: config.run,
+              output_folder: outputFolder,
+              keypoints_2d: keypoints2d,
+              keypoints_normalized: keypointsData?.keypoints_normalized
+            })
+          });
+          const data = await r.json();
+          if (data.error) throw new Error(data.error);
+          setStatus('Đã lưu: ' + data.saved_to);
+        } else {
+          setStatus('Chọn run hoặc nhập đường dẫn trước');
+        }
       } catch (err) {
         setStatus('Lỗi: ' + err.message);
       }
     }
     async function saveSelected() {
       if (!config.run) { setStatus('Chọn run trước'); return; }
+      applyIndexRangeSelection(false);
       const ids = [...selectedToSave];
       if (ids.length === 0) { setStatus('Chọn ít nhất một ảnh (checkbox) để lưu'); return; }
       const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
+      saveOutputDirPref(outputFolder);
       setStatus('Đang lưu ' + ids.length + ' ảnh...');
       try {
         const current_edited = {};
         if (currentImageId && ids.includes(currentImageId) && keypoints2d.length) {
           current_edited[currentImageId] = { keypoints_2d: keypoints2d };
         }
-        const r = await fetch('/api/save_batch', {
+        const isCustom = !!(config.custom_mode && config.custom_json_parent && config.run);
+        const endpoint = isCustom ? '/api/save_batch_custom' : '/api/save_batch';
+        const payload = isCustom ? {
+          json_parent: config.custom_json_parent,
+          image_parent: config.custom_image_parent || '',
+          run: config.run,
+          output_folder: outputFolder,
+          image_ids: ids,
+          current_edited
+        } : {
+          run: config.run,
+          output_folder: outputFolder,
+          image_ids: ids,
+          current_edited
+        };
+        const r = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            run: config.run,
-            output_folder: outputFolder,
-            image_ids: ids,
-            current_edited
-          })
+          body: JSON.stringify(payload)
         });
         const data = await r.json();
         if (data.error) throw new Error(data.error);
@@ -578,20 +1098,66 @@
       refreshImgListCheckboxes();
       setStatus('Đã bỏ chọn hết');
     };
+    $id('useIndexRange').onchange = async () => {
+      if (!$id('useIndexRange').checked) return;
+      applyIndexRangeSelection(true);
+      if (images.length) {
+        updateIndexRangeBounds();
+        const maxIdx = Math.max(0, images.length - 1);
+        const startIdx = Math.max(0, Math.min(maxIdx, parseInt($id('rangeStartIdx').value, 10) || 0));
+        await selectImageByMode(images[startIdx]);
+      }
+    };
+    $id('rangeStartIdx').onchange = () => {
+      if ($id('useIndexRange').checked) applyIndexRangeSelection(true);
+    };
+    $id('rangeEndIdx').onchange = () => {
+      if ($id('useIndexRange').checked) applyIndexRangeSelection(true);
+    };
+    $id('outputDir').onchange = () => { saveOutputDirPref($id('outputDir').value.trim()); };
+    $id('outputDir').onblur = () => { saveOutputDirPref($id('outputDir').value.trim()); };
     $id('showSkeleton').onchange = redraw;
     $id('showLabels').onchange = redraw;
+    $id('showReference').onchange = toggleReferencePanel;
     $id('tickStart').onchange = redraw;
     $id('tickEnd').onchange = redraw;
     updateFilterLabel();
+    const refImg = $id('referenceImage');
+    if (refImg) {
+      refImg.onerror = () => {
+        const f = currentReference().file;
+        setStatus('Không tìm thấy ảnh mẫu: ' + f + ' (đặt cạnh edit_keypoints_app.py)');
+      };
+    }
     canvasEl = $id('canvas');
     ctx = canvasEl.getContext('2d');
+    const bubble = $id('referenceBubble');
+    const refPrev = $id('referencePrev');
+    const refNext = $id('referenceNext');
+    const referenceResizeHandle = $id('referenceResizeHandle');
+    const referenceResizeHandleLeft = $id('referenceResizeHandleLeft');
+    bubble.addEventListener('mousedown', onBubblePointerDown);
+    refPrev.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); changeReference(-1); });
+    refNext.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); changeReference(1); });
+    referenceResizeHandle.addEventListener('mousedown', onReferenceResizeDown);
+    referenceResizeHandleLeft.addEventListener('mousedown', onReferenceResizeDown);
     canvasEl.addEventListener('mousedown', onPointerDown);
     canvasEl.addEventListener('mousemove', onPointerMove);
     canvasEl.addEventListener('mouseup', onPointerUp);
     canvasEl.addEventListener('mouseleave', onPointerUp);
     canvasEl.addEventListener('wheel', onWheel, { passive: false });
-    window.addEventListener('resize', resizeCanvas);
-    window.addEventListener('keydown', (e) => {
+    window.addEventListener('mousemove', onBubblePointerMove);
+    window.addEventListener('mousemove', onReferenceResizeMove);
+    window.addEventListener('mouseup', onBubblePointerUp);
+    window.addEventListener('mouseup', onReferenceResizeUp);
+    window.addEventListener('resize', () => {
+      resizeCanvas();
+      clampReferencePanelSize(referencePanelWidth, referencePanelHeight);
+      applyReferencePanelSize();
+      setBubblePosition(bubbleX, bubbleY);
+      layoutReferencePanelFromBubble();
+    });
+    window.addEventListener('keydown', async (e) => {
       const tag = (e.target && e.target.tagName) || '';
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
       const key = e.key.toLowerCase();
@@ -600,23 +1166,180 @@
       if (key === 'backspace') { e.preventDefault(); deleteSelectedKeypoint(); return; }
       if (key === 'tab') { e.preventDefault(); selectPrevNextKeypoint(e.shiftKey ? -1 : 1); return; }
       if (key === 'b') { e.preventDefault(); $id('showSkeleton').checked = !$id('showSkeleton').checked; redraw(); return; }
-      if (key === 'k') { e.preventDefault(); $id('showLabels').checked = !$id('showLabels').checked; redraw(); return; }
+      if (key === 'k') {
+        e.preventDefault();
+        $id('showLabels').checked = !$id('showLabels').checked;
+        redraw();
+        setStatus('ID: ' + ($id('showLabels').checked ? 'On' : 'Off'));
+        return;
+      }
+      if (key === 'r') { e.preventDefault(); referenceExpanded = !referenceExpanded; toggleReferencePanel(); return; }
       if (key === 'm') { e.preventDefault(); cycleFilter(); return; }
       if (key === 'f') { e.preventDefault(); zoomFit(); return; }
       if (key === 'z') { e.preventDefault(); zoomInOut(e.shiftKey ? -1 : 1); return; }
-      if (key === 'a') { e.preventDefault(); goPrevFrame(e.shiftKey ? 10 : 1); return; }
-      if (key === 'd') { e.preventDefault(); goNextFrame(e.shiftKey ? 10 : 1); return; }
-      if (key === 'home') { e.preventDefault(); if (images.length) { currentImageIndex = 0; selectImage(images[0]); } return; }
-      if (key === 'end') { e.preventDefault(); if (images.length) { currentImageIndex = images.length - 1; selectImage(images[images.length - 1]); } return; }
+      if (key === 'a') { e.preventDefault(); if (e.shiftKey) await switchRunBy(-1); else goPrevFrame(1); return; }
+      if (key === 'd') { e.preventDefault(); if (e.shiftKey) await switchRunBy(1); else goNextFrame(1); return; }
+      if (key === 'home') { e.preventDefault(); if (images.length) { currentImageIndex = 0; selectImageByMode(images[0]); } return; }
+      if (key === 'end') { e.preventDefault(); if (images.length) { currentImageIndex = images.length - 1; selectImageByMode(images[images.length - 1]); } return; }
     });
 
+    $id('btnLoadPaths').onclick = async () => {
+      const jsonPath = $id('jsonPath').value.trim();
+      const imagePath = $id('imagePath').value.trim();
+      if (!jsonPath) {
+        setStatus('jsonPath là bắt buộc');
+        return;
+      }
+      config.custom_json_parent = jsonPath;
+      config.custom_image_parent = imagePath;
+      config.custom_mode = true;
+      saveCustomPathPrefs(jsonPath, imagePath);
+      await loadRunsCustom();
+    };
+
+    async function loadImagesCustom() {
+      if (!config.custom_json_parent || !config.run) {
+        setStatus('Thiếu jsonPath hoặc id run');
+        return;
+      }
+      const r = await fetch('/api/images_custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          json_parent: config.custom_json_parent,
+          image_parent: config.custom_image_parent || '',
+          run: config.run
+        })
+      });
+      const data = await r.json();
+      if (data.error) { 
+        setStatus('Lỗi: ' + data.error); 
+        $id('imgList').innerHTML = ''; 
+        return; 
+      }
+      images = data.images || [];
+      selectedToSave = new Set();
+      const list = $id('imgList');
+      list.innerHTML = '';
+      images.forEach(id => {
+        const div = document.createElement('div');
+        div.className = 'img-row';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = selectedToSave.has(id);
+        cb.onclick = (e) => {
+          e.stopPropagation();
+          const wasTwo = selectedToSave.size === 2;
+          if (cb.checked) selectedToSave.add(id);
+          else selectedToSave.delete(id);
+          if (cb.checked && selectedToSave.size === 2 && !wasTwo) {
+            const ids = [...selectedToSave];
+            const i1 = images.indexOf(ids[0]), i2 = images.indexOf(ids[1]);
+            if (i1 >= 0 && i2 >= 0) {
+              const minI = Math.min(i1, i2), maxI = Math.max(i1, i2);
+              selectedToSave = new Set(images.slice(minI, maxI + 1));
+              requestAnimationFrame(() => {
+                refreshImgListCheckboxes();
+                setStatus('Đã chọn range ' + selectedToSave.size + ' ảnh (' + minI + '–' + maxI + ')');
+              });
+            }
+          }
+        };
+        const label = document.createElement('span');
+        label.className = 'img-label';
+        label.textContent = id;
+        label.onclick = () => selectImageCustom(id);
+        div.appendChild(cb);
+        div.appendChild(label);
+        div.onclick = (e) => { if (e.target === cb) return; selectImageCustom(id); };
+        list.appendChild(div);
+      });
+      updateIndexRangeBounds();
+      applyIndexRangeSelection(false);
+      if (images.length && !currentImageId) selectImageCustom(images[0]);
+      setStatus('Đã tải ' + images.length + ' ảnh');
+    }
+
+    async function selectImageCustom(imageId) {
+      const idx = images.indexOf(imageId);
+      if (idx >= 0) currentImageIndex = idx;
+      currentImageId = imageId;
+      document.querySelectorAll('.img-row').forEach(el => { el.classList.toggle('active', el.querySelector('.img-label')?.textContent === imageId); });
+      scrollActiveImageIntoView(imageId);
+      setStatus('Đang tải...');
+      imgElement = new Image();
+      imgElement.crossOrigin = 'anonymous';
+      imgElement.src = '/api/image_custom/' + encodeURIComponent(imageId)
+        + '?json_parent=' + encodeURIComponent(config.custom_json_parent)
+        + '&image_parent=' + encodeURIComponent(config.custom_image_parent || '')
+        + '&run=' + encodeURIComponent(config.run);
+      await new Promise((res, rej) => {
+        imgElement.onload = res;
+        imgElement.onerror = rej;
+      });
+      const r = await fetch('/api/keypoints_custom/' + encodeURIComponent(imageId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          json_parent: config.custom_json_parent,
+          image_parent: config.custom_image_parent || '',
+          run: config.run
+        })
+      });
+      const data = await r.json();
+      if (data.error) {
+        keypointsData = null;
+        keypoints2d = new Array(NUM_KEYPOINTS * 3).fill(0);
+        setStatus('Chưa có keypoints: ' + data.error);
+      } else {
+        keypointsData = data;
+        keypoints2d = Array.isArray(data.keypoints_2d) ? [...data.keypoints_2d] : [];
+        if (keypoints2d.length !== NUM_KEYPOINTS * 3) keypoints2d = keypoints2d.slice(0, NUM_KEYPOINTS * 3);
+        while (keypoints2d.length < NUM_KEYPOINTS * 3) keypoints2d.push(0);
+        setStatus('Đã tải ' + imageId);
+      }
+      draggedIndex = selectedIndex = -1;
+      if (!applyPendingViewStateForCurrentImage()) {
+        zoomLevel = 1;
+      }
+      undoStack = [];
+      redoStack = [];
+      showLabelPanel(-1);
+      redraw();
+    }
+
     (async () => {
+      const saved = loadSavedPathPrefs();
+      if (saved.jsonPath) $id('jsonPath').value = saved.jsonPath;
+      if (saved.imagePath) $id('imagePath').value = saved.imagePath;
+      if (saved.outputDir) $id('outputDir').value = saved.outputDir;
+      selectReferenceByFile(saved.referenceFile);
+      if (!Number.isNaN(saved.referencePanelW) && !Number.isNaN(saved.referencePanelH)) {
+        referencePanelWidth = saved.referencePanelW;
+        referencePanelHeight = saved.referencePanelH;
+      }
+      updateReferenceUI();
       await loadRuns();
-      if (runs.length) {
+      if (saved.source === 'custom' && saved.jsonPath) {
+        config.custom_json_parent = saved.jsonPath;
+        config.custom_image_parent = saved.imagePath || '';
+        config.custom_mode = true;
+        await loadRunsCustom();
+      } else if (runs.length) {
+        config.custom_mode = false;
         config.run = runs[0];
         $id('runSelect').value = config.run;
         await loadConfigThenImages();
       }
+      const area = document.querySelector('.canvas-area');
+      const bubbleEl = $id('referenceBubble');
+      const initX = Math.max(8, (area?.clientWidth || 900) - (bubbleEl?.offsetWidth || 52) - 14);
+      clampReferencePanelSize(referencePanelWidth, referencePanelHeight);
+      applyReferencePanelSize();
+      setBubblePosition(initX, 14);
+      layoutReferenceNavFromBubble();
+      layoutReferencePanelFromBubble();
+      toggleReferencePanel();
       resizeCanvas();
     })();
   </script>

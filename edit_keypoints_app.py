@@ -6,21 +6,24 @@ Mở: http://127.0.0.1:5050
 """
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 # Thư mục gốc (path tuyệt đối)
 APP_BASE = os.path.abspath(Path(__file__).parent)
 # Thư mục chứa mọi run (D0001B, D0002, ...)
 OUTPUTS_JSON_BASE = os.path.join(APP_BASE, "data", "outputs_json")
+# OUTPUTS_JSON_BASE = r"D:\H\6Master\1.HKI\3.DoAnMonHoc\6.Mediapipe\data_processed\final_results\outputs_json"
 # Thư mục ảnh dùng chung cho mọi run
 IMAGES_DIR = os.path.join(APP_BASE, "data", "images")
+# IMAGES_DIR = r"D:\H\6Master\1.HKI\3.DoAnMonHoc\6.Mediapipe\data_processed\final_results\outputs_json\D0001B\images"
 # Folder lưu mặc định (path tuyệt đối). Bên trong có 2 folder: image, label
 DEFAULT_OUTPUT_ABSOLUTE = os.path.join(APP_BASE, "edited_keypoints")
 # Ảnh tham chiếu đối chiếu keypoints (bên cạnh canvas)
-REFERENCE_IMAGE_NAME = "bf0dc5736feee1b0b8ff.jpg"
+REFERENCE_IMAGE_NAME = "hand.jpg"
 OUTPUT_SUBDIR_IMAGE = "image"
 OUTPUT_SUBDIR_LABEL = "label"
 
@@ -39,6 +42,140 @@ def get_run_dirs(run):
 def image_id_to_keypoints_base(image_id: str) -> str:
     """Ảnh và keypoints đồng bộ cùng index: D0001B_0.jpg <-> D0001B_0_keypoints_coco133.json."""
     return image_id.rsplit(".", 1)[0] if "." in image_id else image_id
+
+
+def _resolve_custom_dirs(json_parent: str, image_parent: str, run: str):
+    """Suy ra keypoints_dir/images_dir/video_path từ json parent + run.
+
+    - keypoints_dir: <json_parent>/<run>/keypoints_coco133
+    - image_parent:
+      + nếu chứa '<id>' -> thay bằng run (hỗ trợ cả folder và file), ví dụ: D:/videos/<id>.mp4
+      + nếu kết thúc .mp4 -> dùng trực tiếp
+      + nếu có giá trị nhưng không .mp4 -> ưu tiên video theo format <image_parent>/<run>.mp4
+      + nếu rỗng -> dùng ảnh folder mặc định <json_parent>/<run>/images
+    """
+    json_parent = (json_parent or "").strip()
+    image_parent = (image_parent or "").strip()
+    run = (run or "").strip()
+    if not json_parent:
+        return None, None, None, "Thiếu json_parent"
+    if not run:
+        return None, None, None, "Thiếu run (id)"
+    keypoints_dir = os.path.join(json_parent, run, "keypoints_coco133")
+    video_path = ""
+    images_dir = ""
+    if image_parent:
+        lowered = image_parent.lower()
+        if "<id>" in image_parent:
+            resolved = image_parent.replace("<id>", run)
+            if resolved.lower().endswith(".mp4"):
+                video_path = resolved
+            else:
+                images_dir = resolved
+        elif lowered.endswith(".mp4"):
+            video_path = image_parent
+        else:
+            # Theo yêu cầu: imagePath + <id>.mp4 (không có folder con <id>)
+            candidate_video = os.path.join(image_parent, f"{run}.mp4")
+            if os.path.isfile(candidate_video):
+                video_path = candidate_video
+            else:
+                # fallback cho mode ảnh thư mục nếu người dùng vẫn muốn dùng ảnh tĩnh
+                images_dir = os.path.join(image_parent, run)
+    else:
+        images_dir = os.path.join(json_parent, run, "images")
+    return (
+        os.path.abspath(keypoints_dir),
+        os.path.abspath(images_dir) if images_dir else "",
+        os.path.abspath(video_path) if video_path else "",
+        None,
+    )
+
+
+def _extract_frame_index(image_id: str):
+    base = image_id.rsplit(".", 1)[0]
+    m = re.search(r"_(\d+)$", base)
+    if not m:
+        return None
+    return int(m.group(1))
+
+
+def _infer_frame_offset_from_keypoints_dir(keypoints_dir: str) -> int:
+    """Suy luận offset frame từ tập keypoint.
+
+    Quy ước:
+    - nếu keypoint bắt đầu từ *_1_... (không có *_0_...) => frame_offset = -1
+    - còn lại => frame_offset = 0
+    """
+    if not keypoints_dir or not os.path.isdir(keypoints_dir):
+        return 0
+    suffix = "_keypoints_coco133.json"
+    min_idx = None
+    has_zero = False
+    for name in os.listdir(keypoints_dir):
+        if not name.endswith(suffix):
+            continue
+        base = name[:-len(suffix)] + ".jpg"
+        idx = _extract_frame_index(base)
+        if idx is None:
+            continue
+        if idx == 0:
+            has_zero = True
+            break
+        if min_idx is None or idx < min_idx:
+            min_idx = idx
+    if has_zero:
+        return 0
+    if min_idx == 1:
+        return -1
+    return 0
+
+
+def _resolve_video_frame_index(image_id: str, keypoints_dir: str):
+    idx = _extract_frame_index(image_id)
+    if idx is None:
+        return None
+    return idx + _infer_frame_offset_from_keypoints_dir(keypoints_dir)
+
+
+def _list_images_from_keypoints_dir(keypoints_dir: str):
+    files = []
+    if not keypoints_dir or not os.path.isdir(keypoints_dir):
+        return files
+    suffix = "_keypoints_coco133.json"
+    for name in os.listdir(keypoints_dir):
+        if not name.endswith(suffix):
+            continue
+        base = name[:-len(suffix)]
+        files.append(base + ".jpg")
+
+    def _sort_key(x: str):
+        idx = _extract_frame_index(x)
+        if idx is None:
+            return (1, x)
+        return (0, idx)
+    return sorted(files, key=_sort_key)
+
+
+def _read_video_frame_jpeg(video_path: str, frame_index: int):
+    try:
+        import cv2
+    except Exception as e:
+        return None, f"OpenCV not available: {e}"
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return None, f"Cannot open video: {video_path}"
+    try:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return None, f"Cannot read frame {frame_index} from video"
+        ok, buf = cv2.imencode(".jpg", frame)
+        if not ok:
+            return None, "Cannot encode frame to jpg"
+        return buf.tobytes(), None
+    finally:
+        cap.release()
 
 
 def get_dirs():
@@ -63,10 +200,12 @@ def index():
 @app.route("/api/reference_image")
 def api_reference_image():
     """Ảnh tham chiếu để đối chiếu KP (COCO 133)."""
-    path = os.path.join(APP_BASE, REFERENCE_IMAGE_NAME)
+    requested = request.args.get("name", "").strip()
+    filename = os.path.basename(requested) if requested else REFERENCE_IMAGE_NAME
+    path = os.path.join(APP_BASE, filename)
     if not os.path.isfile(path):
-        return jsonify({"error": "Reference image not found"}), 404
-    return send_from_directory(APP_BASE, REFERENCE_IMAGE_NAME)
+        return jsonify({"error": f"Reference image not found: {filename}"}), 404
+    return send_from_directory(APP_BASE, filename)
 
 
 @app.route("/api/runs")
@@ -112,7 +251,8 @@ def api_images():
     _, images_dir, _ = get_dirs()
     if not images_dir or not os.path.isdir(images_dir):
         return jsonify({"error": f"Images dir not found: {images_dir}", "images": []}), 404
-    files = [f for f in os.listdir(images_dir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+    files = [f for f in os.listdir(
+        images_dir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
     if run:
         prefix = run + "_"
         files = [f for f in files if f.startswith(prefix)]
@@ -131,7 +271,7 @@ def api_image(filename):
 @app.route("/api/keypoints/<image_id>")
 def api_get_keypoints(image_id):
     keypoints_dir, _, _ = get_dirs()
-    # Ảnh D0001B_0.jpg -> keypoints D0001B_1_keypoints_coco133.json (ảnh index 0, keypoints từ 1)
+    # image_id và keypoints mặc định map cùng base name.
     kp_base = image_id_to_keypoints_base(image_id)
     json_name = f"{kp_base}_keypoints_coco133.json"
     path = os.path.join(keypoints_dir, json_name)
@@ -156,7 +296,8 @@ def _normalize_from_2d(keypoints_2d, img_w, img_h):
 
 def _resolve_output_dir(keypoints_dir, body):
     """Folder lưu luôn trả về path tuyệt đối."""
-    out_name = (body or {}).get("output_folder", "").strip() or DEFAULT_OUTPUT_ABSOLUTE
+    out_name = (body or {}).get("output_folder",
+                                "").strip() or DEFAULT_OUTPUT_ABSOLUTE
     if os.path.isabs(out_name):
         return os.path.normpath(out_name)
     return os.path.abspath(os.path.join(APP_BASE, out_name))
@@ -234,14 +375,16 @@ def api_save_batch():
             kp2d = current_edited[image_id].get("keypoints_2d")
             if not kp2d:
                 continue
-            data = {"format": "coco_wholebody_133", "image_id": image_id, "keypoints_2d": kp2d}
+            data = {"format": "coco_wholebody_133",
+                    "image_id": image_id, "keypoints_2d": kp2d}
             img_path = os.path.join(images_dir, image_id)
             if os.path.isfile(img_path):
                 try:
                     from PIL import Image
                     with Image.open(img_path) as im:
                         w, h = im.size
-                    data["keypoints_normalized"] = _normalize_from_2d(kp2d, w, h)
+                    data["keypoints_normalized"] = _normalize_from_2d(
+                        kp2d, w, h)
                 except Exception:
                     pass
         else:
@@ -258,6 +401,313 @@ def api_save_batch():
             shutil.copy2(img_path, os.path.join(image_out_dir, image_id))
         saved.append(image_id)
     return jsonify({"ok": True, "saved": saved, "output_dir": output_dir})
+
+
+@app.route("/api/save_batch_custom", methods=["POST"])
+def api_save_batch_custom():
+    """Lưu keypoints cho nhiều ảnh ở custom mode (folder ảnh hoặc video)."""
+    body = request.get_json() or {}
+    json_parent = body.get("json_parent", "").strip()
+    image_parent = body.get("image_parent", "").strip()
+    run = body.get("run", "").strip()
+    image_ids = body.get("image_ids") or []
+    current_edited = body.get("current_edited") or {}
+    if not json_parent or not run:
+        return jsonify({"error": "Thiếu json_parent hoặc run"}), 400
+    if not image_ids:
+        return jsonify({"error": "Chọn ít nhất một ảnh để lưu"}), 400
+    keypoints_dir, images_dir, video_path, err = _resolve_custom_dirs(
+        json_parent, image_parent, run)
+    if err:
+        return jsonify({"error": err}), 400
+    if not os.path.isdir(keypoints_dir):
+        return jsonify({"error": "Keypoints dir not found"}), 400
+    if not video_path and (not images_dir or not os.path.isdir(images_dir)):
+        return jsonify({"error": "Images dir not found"}), 400
+    if video_path and not os.path.isfile(video_path):
+        return jsonify({"error": "Video not found"}), 400
+
+    out_name = (body.get("output_folder") or body.get("output_dir") or "").strip()
+    if out_name:
+        if os.path.isabs(out_name):
+            output_dir = os.path.normpath(out_name)
+        else:
+            output_dir = os.path.abspath(os.path.join(APP_BASE, out_name))
+    else:
+        output_dir = DEFAULT_OUTPUT_ABSOLUTE
+
+    label_dir = os.path.join(output_dir, OUTPUT_SUBDIR_LABEL)
+    image_out_dir = os.path.join(output_dir, OUTPUT_SUBDIR_IMAGE)
+    os.makedirs(label_dir, exist_ok=True)
+    os.makedirs(image_out_dir, exist_ok=True)
+
+    saved = []
+    for image_id in image_ids:
+        kp_base = image_id_to_keypoints_base(image_id)
+        json_name = f"{kp_base}_keypoints_coco133.json"
+        src_json_path = os.path.join(keypoints_dir, json_name)
+
+        if image_id in current_edited:
+            kp2d = (current_edited.get(image_id) or {}).get("keypoints_2d")
+            if not kp2d:
+                continue
+            data = {"format": "coco_wholebody_133",
+                    "image_id": image_id, "keypoints_2d": kp2d}
+        else:
+            if not os.path.isfile(src_json_path):
+                continue
+            with open(src_json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            kp2d = data.get("keypoints_2d")
+
+        img_path = os.path.join(images_dir, image_id) if images_dir else ""
+        frame_bytes = None
+        if video_path:
+            frame_index = _resolve_video_frame_index(image_id, keypoints_dir)
+            if frame_index is not None and frame_index >= 0:
+                frame_bytes, _ = _read_video_frame_jpeg(video_path, frame_index)
+
+        if image_id in current_edited and kp2d:
+            if img_path and os.path.isfile(img_path):
+                try:
+                    from PIL import Image
+                    with Image.open(img_path) as im:
+                        w, h = im.size
+                    data["keypoints_normalized"] = _normalize_from_2d(kp2d, w, h)
+                except Exception:
+                    pass
+            elif frame_bytes is not None:
+                try:
+                    from io import BytesIO
+                    from PIL import Image
+                    with Image.open(BytesIO(frame_bytes)) as im:
+                        w, h = im.size
+                    data["keypoints_normalized"] = _normalize_from_2d(kp2d, w, h)
+                except Exception:
+                    pass
+
+        out_json_path = os.path.join(label_dir, json_name)
+        with open(out_json_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+        out_img_path = os.path.join(image_out_dir, image_id)
+        if img_path and os.path.isfile(img_path):
+            shutil.copy2(img_path, out_img_path)
+        elif frame_bytes is not None:
+            with open(out_img_path, "wb") as f:
+                f.write(frame_bytes)
+
+        saved.append(image_id)
+    return jsonify({"ok": True, "saved": saved, "output_dir": output_dir})
+
+
+@app.route("/api/images_custom", methods=["POST"])
+def api_images_custom():
+    """Liệt kê ảnh từ custom paths (ưu tiên json_parent + run)."""
+    body = request.get_json() or {}
+    json_parent = body.get("json_parent", "").strip()
+    image_parent = body.get("image_parent", "").strip()
+    run = body.get("run", "").strip()
+    if json_parent:
+        keypoints_dir, images_dir, video_path, err = _resolve_custom_dirs(
+            json_parent, image_parent, run)
+        if err:
+            return jsonify({"error": err, "images": []}), 400
+    else:
+        keypoints_dir = ""
+        video_path = ""
+        images_dir = body.get("images_dir", "").strip()
+    if video_path:
+        if not os.path.isfile(video_path):
+            return jsonify({"error": f"Video not found: {video_path}", "images": []}), 404
+        files = _list_images_from_keypoints_dir(keypoints_dir)
+        frame_offset = _infer_frame_offset_from_keypoints_dir(keypoints_dir)
+        return jsonify({"images": files, "source": "video", "video_path": video_path, "frame_offset": frame_offset})
+    if not images_dir or not os.path.isdir(images_dir):
+        return jsonify({"error": f"Images dir not found: {images_dir}", "images": []}), 404
+    try:
+        files = [f for f in os.listdir(
+            images_dir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+        files = sorted(files, key=lambda x: (len(x), x))
+        return jsonify({"images": files})
+    except Exception as e:
+        return jsonify({"error": str(e), "images": []}), 500
+
+
+@app.route("/api/runs_custom", methods=["POST"])
+def api_runs_custom():
+    """Liệt kê id(run) từ json_parent theo format <json_parent>/<id>/keypoints_coco133."""
+    body = request.get_json() or {}
+    json_parent = body.get("json_parent", "").strip()
+    if not json_parent or not os.path.isdir(json_parent):
+        return jsonify({"error": f"json_parent not found: {json_parent}", "runs": []}), 404
+    runs = []
+    for name in sorted(os.listdir(json_parent)):
+        path = os.path.join(json_parent, name)
+        if not os.path.isdir(path):
+            continue
+        kp_dir = os.path.join(path, "keypoints_coco133")
+        if os.path.isdir(kp_dir):
+            runs.append(name)
+    return jsonify({"runs": runs, "json_parent": os.path.abspath(json_parent)})
+
+
+@app.route("/api/image_custom/<path:filename>")
+def api_image_custom(filename):
+    """Phục vụ ảnh từ custom path."""
+    json_parent = request.args.get("json_parent", "").strip()
+    image_parent = request.args.get("image_parent", "").strip()
+    run = request.args.get("run", "").strip()
+    if json_parent:
+        keypoints_dir, images_dir, video_path, err = _resolve_custom_dirs(
+            json_parent, image_parent, run)
+        if err:
+            return jsonify({"error": err}), 400
+    else:
+        keypoints_dir = ""
+        video_path = ""
+        images_dir = request.args.get("images_dir", "").strip()
+    if video_path:
+        if not os.path.isfile(video_path):
+            return jsonify({"error": f"Video not found: {video_path}"}), 404
+        frame_index = _resolve_video_frame_index(filename, keypoints_dir)
+        if frame_index is None:
+            return jsonify({"error": f"Cannot parse frame index from image_id: {filename}"}), 400
+        if frame_index < 0:
+            return jsonify({"error": f"Frame index < 0 after offset: {frame_index}"}), 400
+        frame_bytes, err = _read_video_frame_jpeg(video_path, frame_index)
+        if err:
+            return jsonify({"error": err}), 400
+        return Response(frame_bytes, mimetype="image/jpeg")
+    if not images_dir or not os.path.isdir(images_dir):
+        return jsonify({"error": "Images dir not found"}), 400
+    try:
+        return send_from_directory(images_dir, filename)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/keypoints_custom/<image_id>", methods=["POST"])
+def api_keypoints_custom(image_id):
+    """Lấy keypoints từ custom path."""
+    body = request.get_json() or {}
+    json_parent = body.get("json_parent", "").strip()
+    image_parent = body.get("image_parent", "").strip()
+    run = body.get("run", "").strip()
+    if json_parent:
+        keypoints_dir, _, _, err = _resolve_custom_dirs(
+            json_parent, image_parent, run)
+        if err:
+            return jsonify({"error": err}), 400
+    else:
+        keypoints_dir = body.get("keypoints_dir", "").strip()
+    if not keypoints_dir or not os.path.isdir(keypoints_dir):
+        return jsonify({"error": f"Keypoints dir not found: {keypoints_dir}"}), 404
+    try:
+        kp_base = image_id_to_keypoints_base(image_id)
+        json_name = f"{kp_base}_keypoints_coco133.json"
+        path = os.path.join(keypoints_dir, json_name)
+        if not os.path.isfile(path):
+            return jsonify({"error": f"Keypoints file not found: {json_name}"}), 404
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/keypoints_custom/<image_id>/save", methods=["POST"])
+def api_save_keypoints_custom(image_id):
+    """Lưu keypoints với custom paths."""
+    body = request.get_json() or {}
+    json_parent = body.get("json_parent", "").strip()
+    image_parent = body.get("image_parent", "").strip()
+    run = body.get("run", "").strip()
+    if json_parent:
+        keypoints_dir, images_dir, video_path, err = _resolve_custom_dirs(
+            json_parent, image_parent, run)
+        if err:
+            return jsonify({"error": err}), 400
+    else:
+        video_path = ""
+        keypoints_dir = body.get("keypoints_dir", "").strip()
+        images_dir = body.get("images_dir", "").strip()
+    output_dir = body.get("output_dir", "").strip() or DEFAULT_OUTPUT_ABSOLUTE
+
+    if not keypoints_dir or not os.path.isdir(keypoints_dir):
+        return jsonify({"error": f"Keypoints dir not found"}), 400
+    if not video_path and (not images_dir or not os.path.isdir(images_dir)):
+        return jsonify({"error": f"Images dir not found"}), 400
+    if video_path and not os.path.isfile(video_path):
+        return jsonify({"error": f"Video not found"}), 400
+
+    if not os.path.isabs(output_dir):
+        output_dir = os.path.abspath(os.path.join(APP_BASE, output_dir))
+
+    try:
+        if "keypoints_2d" not in body:
+            return jsonify({"error": "Missing keypoints_2d"}), 400
+
+        kp_base = image_id_to_keypoints_base(image_id)
+        json_name = f"{kp_base}_keypoints_coco133.json"
+        src_path = os.path.join(keypoints_dir, json_name)
+
+        if os.path.isfile(src_path):
+            with open(src_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            data = {"format": "coco_wholebody_133", "image_id": image_id}
+
+        kp2d = body["keypoints_2d"]
+        data["keypoints_2d"] = kp2d
+
+        img_path = os.path.join(images_dir, image_id) if images_dir else ""
+        frame_bytes = None
+        if video_path:
+            frame_index = _resolve_video_frame_index(image_id, keypoints_dir)
+            if frame_index is not None:
+                frame_bytes, _ = _read_video_frame_jpeg(video_path, frame_index)
+        if img_path and os.path.isfile(img_path):
+            try:
+                from PIL import Image
+                with Image.open(img_path) as im:
+                    w, h = im.size
+                data["keypoints_normalized"] = _normalize_from_2d(kp2d, w, h)
+            except Exception:
+                if "keypoints_normalized" in body:
+                    data["keypoints_normalized"] = body["keypoints_normalized"]
+        elif frame_bytes is not None:
+            try:
+                from PIL import Image
+                from io import BytesIO
+                with Image.open(BytesIO(frame_bytes)) as im:
+                    w, h = im.size
+                data["keypoints_normalized"] = _normalize_from_2d(kp2d, w, h)
+            except Exception:
+                if "keypoints_normalized" in body:
+                    data["keypoints_normalized"] = body["keypoints_normalized"]
+        elif "keypoints_normalized" in body:
+            data["keypoints_normalized"] = body["keypoints_normalized"]
+
+        label_dir = os.path.join(output_dir, OUTPUT_SUBDIR_LABEL)
+        image_out_dir = os.path.join(output_dir, OUTPUT_SUBDIR_IMAGE)
+        os.makedirs(label_dir, exist_ok=True)
+        os.makedirs(image_out_dir, exist_ok=True)
+
+        out_json_path = os.path.join(label_dir, json_name)
+        with open(out_json_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+        out_img_path = os.path.join(image_out_dir, image_id)
+        if img_path and os.path.isfile(img_path):
+            shutil.copy2(img_path, os.path.join(image_out_dir, image_id))
+        elif frame_bytes is not None:
+            with open(out_img_path, "wb") as f:
+                f.write(frame_bytes)
+
+        return jsonify({"ok": True, "saved_to": out_json_path})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":
