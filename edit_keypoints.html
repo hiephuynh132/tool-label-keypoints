@@ -16,6 +16,7 @@
     .img-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; }
     .img-row:hover { background: #333; }
     .img-row.active { background: #0d6efd; color: #fff; }
+    .img-row.saved { box-shadow: inset 3px 0 0 #20c997; }
     .img-row input[type=checkbox] { flex-shrink: 0; cursor: pointer; }
     .img-row .img-label { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
     .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
@@ -196,6 +197,8 @@
     let selectedIndex = -1;
     let filterMode = 'all';
     let currentImageIndex = 0;
+    let savedImageIdSet = new Set();
+    let savedRunSet = new Set();
     const UNDO_MAX = 50;
     let undoStack = [];
     let redoStack = [];
@@ -337,6 +340,7 @@
       runs = data.runs || [];
       const sel = $id('runSelect');
       sel.innerHTML = '<option value="">-- Chọn run --</option>' + runs.map(r => '<option value="'+r+'">'+r+'</option>').join('');
+      markSavedStateInRunSelect();
       sel.onchange = async () => { await switchRunSelection(sel.value, false); };
     }
     async function loadRunsCustom() {
@@ -362,6 +366,7 @@
       const sel = $id('runSelect');
       sel.innerHTML = '<option value="">-- Chọn id --</option>' + runs.map(id => '<option value="' + id + '">' + id + '</option>').join('');
       sel.value = config.run;
+      markSavedStateInRunSelect();
       markCustomAsLastSource();
       if (!runs.length) {
         setStatus('Không tìm thấy id trong jsonPath');
@@ -514,6 +519,7 @@
       updateIndexRangeBounds();
       applyIndexRangeSelection(false);
       if (images.length && !currentImageId) selectImage(images[0]);
+      await refreshSavedStatusFromOutput();
     }
     function refreshImgListCheckboxes() {
       const list = $id('imgList');
@@ -525,6 +531,53 @@
         const id = (label.textContent || '').trim();
         cb.checked = selectedToSave.has(id);
       });
+    }
+    function markSavedStateInImageList() {
+      const list = $id('imgList');
+      if (!list) return;
+      list.querySelectorAll('.img-row').forEach(row => {
+        const label = row.querySelector('.img-label');
+        if (!label) return;
+        const id = (label.textContent || '').trim();
+        const isSaved = savedImageIdSet.has(id);
+        row.classList.toggle('saved', isSaved);
+        row.title = isSaved ? 'Ảnh đã có trong outputDir/label' : '';
+      });
+    }
+    function markSavedStateInRunSelect() {
+      const sel = $id('runSelect');
+      if (!sel) return;
+      Array.from(sel.options).forEach(opt => {
+        const v = (opt.value || '').trim();
+        if (!v) return;
+        opt.textContent = savedRunSet.has(v) ? (v + ' ✓') : v;
+      });
+    }
+    async function refreshSavedStatusFromOutput() {
+      const out = $id('outputDir').value.trim();
+      if (!out) {
+        savedImageIdSet = new Set();
+        savedRunSet = new Set();
+        markSavedStateInImageList();
+        markSavedStateInRunSelect();
+        return;
+      }
+      try {
+        const r = await fetch('/api/saved_from_output', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ output_dir: out, image_ids: images })
+        });
+        const data = await r.json();
+        if (data.error) throw new Error(data.error);
+        savedImageIdSet = new Set(data.saved_image_ids || []);
+        savedRunSet = new Set(data.saved_runs || []);
+      } catch (_) {
+        savedImageIdSet = new Set();
+        savedRunSet = new Set();
+      }
+      markSavedStateInImageList();
+      markSavedStateInRunSelect();
     }
     function scrollActiveImageIntoView(imageId) {
       const list = $id('imgList');
@@ -1023,6 +1076,7 @@
           const data = await r.json();
           if (data.error) throw new Error(data.error);
           setStatus('Đã lưu: ' + data.saved_to);
+          await refreshSavedStatusFromOutput();
         } else if (config.run) {
           // Using run
           const r = await fetch('/api/keypoints/' + encodeURIComponent(currentImageId), {
@@ -1038,6 +1092,7 @@
           const data = await r.json();
           if (data.error) throw new Error(data.error);
           setStatus('Đã lưu: ' + data.saved_to);
+          await refreshSavedStatusFromOutput();
         } else {
           setStatus('Chọn run hoặc nhập đường dẫn trước');
         }
@@ -1081,6 +1136,7 @@
         const data = await r.json();
         if (data.error) throw new Error(data.error);
         setStatus('Đã lưu ' + data.saved.length + ' ảnh → ' + data.output_dir);
+        await refreshSavedStatusFromOutput();
       } catch (err) {
         setStatus('Lỗi: ' + err.message);
       }
@@ -1114,8 +1170,14 @@
     $id('rangeEndIdx').onchange = () => {
       if ($id('useIndexRange').checked) applyIndexRangeSelection(true);
     };
-    $id('outputDir').onchange = () => { saveOutputDirPref($id('outputDir').value.trim()); };
-    $id('outputDir').onblur = () => { saveOutputDirPref($id('outputDir').value.trim()); };
+    $id('outputDir').onchange = async () => {
+      saveOutputDirPref($id('outputDir').value.trim());
+      await refreshSavedStatusFromOutput();
+    };
+    $id('outputDir').onblur = async () => {
+      saveOutputDirPref($id('outputDir').value.trim());
+      await refreshSavedStatusFromOutput();
+    };
     $id('showSkeleton').onchange = redraw;
     $id('showLabels').onchange = redraw;
     $id('showReference').onchange = toggleReferencePanel;
@@ -1258,6 +1320,7 @@
       applyIndexRangeSelection(false);
       if (images.length && !currentImageId) selectImageCustom(images[0]);
       setStatus('Đã tải ' + images.length + ' ảnh');
+      await refreshSavedStatusFromOutput();
     }
 
     async function selectImageCustom(imageId) {
@@ -1341,6 +1404,7 @@
       layoutReferencePanelFromBubble();
       toggleReferencePanel();
       resizeCanvas();
+      await refreshSavedStatusFromOutput();
     })();
   </script>
 </body>
