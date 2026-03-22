@@ -203,6 +203,8 @@
     let selectedIndices = new Set();
     let filterMode = 'all';
     let currentImageIndex = 0;
+    let savedImageIdSet = new Set();
+    let savedRunSet = new Set();
     const UNDO_MAX = 50;
     let undoStack = [];
     let redoStack = [];
@@ -653,6 +655,53 @@
         const id = (label.textContent || '').trim();
         cb.checked = selectedToSave.has(id);
       });
+    }
+    function markSavedStateInImageList() {
+      const list = $id('imgList');
+      if (!list) return;
+      list.querySelectorAll('.img-row').forEach(row => {
+        const label = row.querySelector('.img-label');
+        if (!label) return;
+        const id = (label.textContent || '').trim();
+        const isSaved = savedImageIdSet.has(id);
+        row.classList.toggle('saved', isSaved);
+        row.title = isSaved ? 'Ảnh đã có trong outputDir/label' : '';
+      });
+    }
+    function markSavedStateInRunSelect() {
+      const sel = $id('runSelect');
+      if (!sel) return;
+      Array.from(sel.options).forEach(opt => {
+        const v = (opt.value || '').trim();
+        if (!v) return;
+        opt.textContent = savedRunSet.has(v) ? (v + ' ✓') : v;
+      });
+    }
+    async function refreshSavedStatusFromOutput() {
+      const out = $id('outputDir').value.trim();
+      if (!out) {
+        savedImageIdSet = new Set();
+        savedRunSet = new Set();
+        markSavedStateInImageList();
+        markSavedStateInRunSelect();
+        return;
+      }
+      try {
+        const r = await fetch('/api/saved_from_output', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ output_dir: out, image_ids: images })
+        });
+        const data = await r.json();
+        if (data.error) throw new Error(data.error);
+        savedImageIdSet = new Set(data.saved_image_ids || []);
+        savedRunSet = new Set(data.saved_runs || []);
+      } catch (_) {
+        savedImageIdSet = new Set();
+        savedRunSet = new Set();
+      }
+      markSavedStateInImageList();
+      markSavedStateInRunSelect();
     }
     function scrollActiveImageIntoView(imageId) {
       const list = $id('imgList');
@@ -1773,6 +1822,7 @@
       layoutReferencePanelFromBubble();
       toggleReferencePanel();
       resizeCanvas();
+      await refreshSavedStatusFromOutput();
     })();
   </script>
 </body>

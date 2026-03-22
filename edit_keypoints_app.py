@@ -267,6 +267,29 @@ def _read_video_frame_jpeg(video_path: str, frame_index: int):
         cap.release()
 
 
+def _scan_saved_in_output_dir(output_dir: str):
+    """Đọc output_dir/label để suy ra ảnh/id đã lưu."""
+    out = (output_dir or "").strip()
+    if not out:
+        return set(), set()
+    label_dir = os.path.join(out, OUTPUT_SUBDIR_LABEL)
+    if not os.path.isdir(label_dir):
+        return set(), set()
+    suffix = "_keypoints_coco133.json"
+    saved_bases = set()
+    saved_runs = set()
+    for name in os.listdir(label_dir):
+        if not name.endswith(suffix):
+            continue
+        base = name[:-len(suffix)]
+        if not base:
+            continue
+        saved_bases.add(base)
+        if "_" in base:
+            saved_runs.add(base.split("_", 1)[0])
+    return saved_bases, saved_runs
+
+
 def get_dirs():
     run = request.args.get("run")
     out = request.args.get("output_dir")
@@ -696,6 +719,26 @@ def api_runs_custom():
         if os.path.isdir(kp_dir):
             runs.append(name)
     return jsonify({"runs": runs, "json_parent": os.path.abspath(json_parent)})
+
+
+@app.route("/api/saved_from_output", methods=["POST"])
+def api_saved_from_output():
+    """Trả về ảnh/id đã lưu dựa trên output_dir."""
+    body = request.get_json() or {}
+    output_dir = (body.get("output_dir") or "").strip()
+    image_ids = body.get("image_ids") or []
+    saved_bases, saved_runs = _scan_saved_in_output_dir(output_dir)
+    saved_image_ids = []
+    for image_id in image_ids:
+        base = image_id.rsplit(".", 1)[0] if "." in image_id else image_id
+        if base in saved_bases:
+            saved_image_ids.append(image_id)
+    return jsonify({
+        "ok": True,
+        "output_dir": output_dir,
+        "saved_image_ids": saved_image_ids,
+        "saved_runs": sorted(saved_runs),
+    })
 
 
 @app.route("/api/image_custom/<path:filename>")
