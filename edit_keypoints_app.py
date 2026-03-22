@@ -8,9 +8,10 @@ import json
 import os
 import re
 import shutil
+from io import BytesIO
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 # Thư mục gốc (path tuyệt đối)
 APP_BASE = os.path.abspath(Path(__file__).parent)
@@ -26,8 +27,18 @@ DEFAULT_OUTPUT_ABSOLUTE = os.path.join(APP_BASE, "edited_keypoints")
 REFERENCE_IMAGE_NAME = "hand.jpg"
 OUTPUT_SUBDIR_IMAGE = "image"
 OUTPUT_SUBDIR_LABEL = "label"
+KEYPOINTS_SUFFIX = "_keypoints_coco133.json"
 
 app = Flask(__name__, static_folder=None)
+
+
+@app.after_request
+def _disable_api_cache(resp):
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+    return resp
 
 
 def get_run_dirs(run):
@@ -157,6 +168,84 @@ def _list_images_from_keypoints_dir(keypoints_dir: str):
     return sorted(files, key=_sort_key)
 
 
+def _extract_run_from_label_filename(name: str) -> str:
+    if not name.endswith(KEYPOINTS_SUFFIX):
+        return ""
+    base = name[:-len(KEYPOINTS_SUFFIX)]
+    if "_" not in base:
+        return ""
+    return base.split("_", 1)[0].strip()
+
+
+def _count_processed_images_by_run(output_dir: str):
+    processed = {}
+    label_dir = os.path.join(output_dir, OUTPUT_SUBDIR_LABEL)
+    if not os.path.isdir(label_dir):
+        return processed
+    for name in os.listdir(label_dir):
+        run = _extract_run_from_label_filename(name)
+        if not run:
+            continue
+        processed[run] = processed.get(run, 0) + 1
+    return processed
+
+
+def _is_image_filename(name: str) -> bool:
+    return name.lower().endswith((".png", ".jpg", ".jpeg"))
+
+
+def _count_total_images_by_run_default_image_dir():
+    totals = {}
+    runs = []
+    if not os.path.isdir(OUTPUTS_JSON_BASE):
+        return totals
+    for name in sorted(os.listdir(OUTPUTS_JSON_BASE)):
+        path = os.path.join(OUTPUTS_JSON_BASE, name)
+        if not os.path.isdir(path):
+            continue
+        kp_dir = os.path.join(path, "keypoints_coco133")
+        if os.path.isdir(kp_dir):
+            runs.append(name)
+    if not os.path.isdir(IMAGES_DIR):
+        for run in runs:
+            totals[run] = 0
+        return totals
+
+    files = [f for f in os.listdir(IMAGES_DIR) if _is_image_filename(f)]
+    for run in runs:
+        prefix = run + "_"
+        totals[run] = sum(1 for f in files if f.startswith(prefix))
+    return totals
+
+
+def _count_total_images_by_run_custom_image_parent(json_parent: str, image_parent: str):
+    totals = {}
+    json_parent = (json_parent or "").strip()
+    image_parent = (image_parent or "").strip()
+    if not json_parent or not os.path.isdir(json_parent):
+        return totals
+
+    runs = []
+    for name in sorted(os.listdir(json_parent)):
+        path = os.path.join(json_parent, name)
+        if not os.path.isdir(path):
+            continue
+        kp_dir = os.path.join(path, "keypoints_coco133")
+        if os.path.isdir(kp_dir):
+            runs.append(name)
+
+    for run in runs:
+        keypoints_dir, images_dir, video_path, _ = _resolve_custom_dirs(json_parent, image_parent, run)
+        if video_path and os.path.isfile(video_path):
+            totals[run] = len(_list_images_from_keypoints_dir(keypoints_dir))
+            continue
+        if images_dir and os.path.isdir(images_dir):
+            totals[run] = sum(1 for f in os.listdir(images_dir) if _is_image_filename(f))
+            continue
+        totals[run] = 0
+    return totals
+
+
 def _read_video_frame_jpeg(video_path: str, frame_index: int):
     try:
         import cv2
@@ -203,12 +292,12 @@ def _scan_saved_in_output_dir(output_dir: str):
 
 def get_dirs():
     run = request.args.get("run")
+    out = request.args.get("output_dir")
     if run:
         kp_dir, img_dir = get_run_dirs(run)
-        return kp_dir, img_dir, DEFAULT_OUTPUT_ABSOLUTE
+        return kp_dir, img_dir, out or DEFAULT_OUTPUT_ABSOLUTE
     kp = request.args.get("keypoints_dir")
     img = request.args.get("images_dir")
-    out = request.args.get("output_dir")
     if kp and img:
         return kp, img, out or DEFAULT_OUTPUT_ABSOLUTE
     kp_dir, img_dir = get_run_dirs("D0001B")
@@ -293,11 +382,13 @@ def api_image(filename):
 
 @app.route("/api/keypoints/<image_id>")
 def api_get_keypoints(image_id):
-    keypoints_dir, _, _ = get_dirs()
+    keypoints_dir, _, output_dir = get_dirs()
     # image_id và keypoints mặc định map cùng base name.
     kp_base = image_id_to_keypoints_base(image_id)
     json_name = f"{kp_base}_keypoints_coco133.json"
-    path = os.path.join(keypoints_dir, json_name)
+    output_dir = _normalize_output_dir(output_dir)
+    output_path = os.path.join(output_dir, OUTPUT_SUBDIR_LABEL, json_name)
+    path = output_path if os.path.isfile(output_path) else os.path.join(keypoints_dir, json_name)
     if not os.path.isfile(path):
         return jsonify({"error": f"Keypoints file not found: {json_name}"}), 404
     with open(path, "r", encoding="utf-8") as f:
@@ -324,6 +415,61 @@ def _resolve_output_dir(keypoints_dir, body):
     if os.path.isabs(out_name):
         return os.path.normpath(out_name)
     return os.path.abspath(os.path.join(APP_BASE, out_name))
+
+
+def _normalize_output_dir(out_name: str) -> str:
+    out_name = (out_name or "").strip()
+    if not out_name:
+        return DEFAULT_OUTPUT_ABSOLUTE
+    if os.path.isabs(out_name):
+        return os.path.normpath(out_name)
+    return os.path.abspath(os.path.join(APP_BASE, out_name))
+
+
+@app.route("/api/saved_from_output", methods=["POST"])
+def api_saved_from_output():
+    """Trả về ảnh/id đã có label trong output_dir/label."""
+    body = request.get_json() or {}
+    output_dir = _normalize_output_dir(
+        body.get("output_dir", "").strip()
+        or body.get("output_folder", "").strip()
+        or DEFAULT_OUTPUT_ABSOLUTE
+    )
+    label_dir = os.path.join(output_dir, OUTPUT_SUBDIR_LABEL)
+    image_ids = body.get("image_ids") or []
+    image_ids = [x for x in image_ids if isinstance(x, str) and x.strip()]
+
+    if not os.path.isdir(label_dir):
+        return jsonify({"ok": True, "saved_image_ids": [], "saved_runs": [], "output_dir": output_dir})
+
+    suffix = "_keypoints_coco133.json"
+    saved_bases = set()
+    saved_runs = set()
+    for name in os.listdir(label_dir):
+        if not name.endswith(suffix):
+            continue
+        base = name[:-len(suffix)]
+        if not base:
+            continue
+        saved_bases.add(base)
+        # Quy ước run là phần trước dấu "_" đầu tiên: D0001B_12 -> D0001B
+        run_name = base.split("_", 1)[0]
+        if run_name:
+            saved_runs.add(run_name)
+
+    saved_image_ids = []
+    if image_ids:
+        for image_id in image_ids:
+            base = image_id_to_keypoints_base(image_id.strip())
+            if base in saved_bases:
+                saved_image_ids.append(image_id)
+
+    return jsonify({
+        "ok": True,
+        "saved_image_ids": saved_image_ids,
+        "saved_runs": sorted(saved_runs),
+        "output_dir": output_dir
+    })
 
 
 @app.route("/api/keypoints/<image_id>", methods=["POST"])
@@ -637,6 +783,11 @@ def api_keypoints_custom(image_id):
     json_parent = body.get("json_parent", "").strip()
     image_parent = body.get("image_parent", "").strip()
     run = body.get("run", "").strip()
+    output_dir = _normalize_output_dir(
+        body.get("output_dir", "").strip()
+        or body.get("output_folder", "").strip()
+        or DEFAULT_OUTPUT_ABSOLUTE
+    )
     if json_parent:
         keypoints_dir, _, _, err = _resolve_custom_dirs(
             json_parent, image_parent, run)
@@ -649,7 +800,8 @@ def api_keypoints_custom(image_id):
     try:
         kp_base = image_id_to_keypoints_base(image_id)
         json_name = f"{kp_base}_keypoints_coco133.json"
-        path = os.path.join(keypoints_dir, json_name)
+        output_path = os.path.join(output_dir, OUTPUT_SUBDIR_LABEL, json_name)
+        path = output_path if os.path.isfile(output_path) else os.path.join(keypoints_dir, json_name)
         if not os.path.isfile(path):
             return jsonify({"error": f"Keypoints file not found: {json_name}"}), 404
         with open(path, "r", encoding="utf-8") as f:
@@ -751,6 +903,86 @@ def api_save_keypoints_custom(image_id):
         return jsonify({"ok": True, "saved_to": out_json_path})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/export_run_summary_excel")
+def api_export_run_summary_excel():
+    output_dir = _normalize_output_dir(
+        request.args.get("output_dir", "").strip() or os.path.join(APP_BASE, "output")
+    )
+    json_parent = request.args.get("json_parent", "").strip()
+    image_parent = request.args.get("image_parent", "").strip()
+    try:
+        from openpyxl import Workbook
+        from openpyxl.chart import BarChart, Reference
+    except Exception:
+        return jsonify({"error": "Thiếu thư viện openpyxl, vui lòng cài: pip install openpyxl"}), 500
+
+    if json_parent:
+        totals = _count_total_images_by_run_custom_image_parent(json_parent, image_parent)
+    else:
+        totals = _count_total_images_by_run_default_image_dir()
+    processed = _count_processed_images_by_run(output_dir)
+    all_runs = sorted(set(totals.keys()) | set(processed.keys()))
+    if not all_runs:
+        return jsonify({"error": "Không có dữ liệu run để xuất thống kê"}), 400
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "ThongKeRun"
+    ws.append(["Run ID", "Anh da xu ly", "Tong so anh", "Phan tram"])
+
+    for run in all_runs:
+        done = int(processed.get(run, 0))
+        total = int(totals.get(run, 0))
+        ratio = (done / total) if total > 0 else 0
+        ws.append([run, done, total, ratio])
+
+    total_runs = len(all_runs)
+    total_done = sum(processed.get(run, 0) for run in all_runs)
+    total_images = sum(totals.get(run, 0) for run in all_runs)
+    total_ratio = (total_done / total_images) if total_images > 0 else 0
+    ws.append(["TONG", total_done, total_images, total_ratio])
+
+    for row in range(2, ws.max_row + 1):
+        ws.cell(row=row, column=4).number_format = "0.00%"
+
+    ws["F1"] = "Tong run id"
+    ws["G1"] = total_runs
+
+    ws.column_dimensions["A"].width = 18
+    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["C"].width = 14
+    ws.column_dimensions["D"].width = 12
+    ws.column_dimensions["F"].width = 14
+    ws.column_dimensions["G"].width = 12
+
+    # Chart là optional: nếu không tạo được thì vẫn xuất file.
+    try:
+        if total_runs > 0:
+            chart = BarChart()
+            chart.title = "Ty le xu ly theo run"
+            chart.y_axis.title = "Phan tram"
+            chart.x_axis.title = "Run ID"
+            data_ref = Reference(ws, min_col=4, min_row=1, max_row=1 + total_runs)
+            cats_ref = Reference(ws, min_col=1, min_row=2, max_row=1 + total_runs)
+            chart.add_data(data_ref, titles_from_data=True)
+            chart.set_categories(cats_ref)
+            chart.height = 7
+            chart.width = 15
+            ws.add_chart(chart, "F3")
+    except Exception:
+        pass
+
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return send_file(
+        out,
+        as_attachment=True,
+        download_name="run_summary.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
 
 if __name__ == "__main__":

@@ -76,6 +76,7 @@
       <input type="text" id="outputDir" placeholder="/path/tuyệt/đối/đến/folder" title="Bên trong sẽ tạo 2 folder: image (ảnh), label (keypoints JSON)" />
       <button class="btn-save" id="btnSave">Lưu ảnh hiện tại</button>
       <button class="btn-save" id="btnSaveSelected" style="background:#198754">Lưu các ảnh đã chọn</button>
+      <button class="btn-save" id="btnExportRunExcel" style="background:#fd7e14">Xuất Excel thống kê run</button>
     </div>
     <div class="main">
       <div class="toolbar">
@@ -91,12 +92,15 @@
           <button id="btnLoadPaths" style="padding:6px 12px; background:#0d6efd; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:0.9rem;">Tải</button>
         </div>
         <button class="btn-save" id="btnSaveTop">Lưu</button>
+        <button id="btnCopyPrevKeypoints" style="padding:6px 12px; background:#6c757d; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:0.9rem;">Copy frame trước (C)</button>
+        <button id="btnUndoCopyPrev" style="padding:6px 12px; background:#495057; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:0.9rem;">Undo copy</button>
         <div class="view-options">
           <label><input type="checkbox" id="showSkeleton" checked /> Skeleton (B)</label>
           <label><input type="checkbox" id="showLabels" /> ID (K)</label>
           <label><input type="checkbox" id="showReference" checked /> Ảnh tay mẫu (R)</label>
+          <label><input type="checkbox" id="autoSaveEnabled" /> Auto Save</label>
           <span>Filter: <span id="filterLabel">all</span> (M)</span>
-          <label>Tick KP: <input type="number" id="tickStart" min="0" max="132" value="0" style="width:42px" />–<input type="number" id="tickEnd" min="0" max="132" value="132" style="width:42px" /></label>
+          <label>Tick KP: <input type="number" id="tickStart" min="1" max="133" value="1" style="width:42px" />–<input type="number" id="tickEnd" min="1" max="133" value="133" style="width:42px" /></label>
         </div>
         <span id="status"></span>
       </div>
@@ -118,7 +122,7 @@
           <div class="reference-resize-handle" id="referenceResizeHandle" title="Kéo góc để đổi kích thước"></div>
         </div>
       </div>
-      <div class="info" id="info">A/D: ảnh trước/sau | Shift+A/D: id trước/sau | Tab: KP tiếp/trước | B: skeleton, K: ID, M: filter, R: ảnh mẫu | Z/F: zoom | Zoom & kéo chuột trái: di chuyển ảnh | Shift+Click: đặt KP | Backspace: xóa | Ctrl+Z/Y: undo/redo</div>
+      <div class="info" id="info">A/D: ảnh trước/sau | Shift+A/D: id trước/sau | C: copy KP frame trước | Tab: KP tiếp/trước | B: skeleton, K: ID, M: filter, R: ảnh mẫu | Z/F: zoom | Zoom & kéo chuột trái: di chuyển ảnh | Shift+Drag: chọn nhiều KP | Ctrl+Click: chọn từng KP | Shift+Click: đặt KP | Backspace: xóa | Ctrl+Z/Y: undo/redo</div>
     </div>
     <div class="label-panel" id="labelPanel" style="display:none">
       <h4>Keypoint <span id="kpIndex"></span></h4>
@@ -160,6 +164,7 @@
       imagePath: 'kp_editor_image_path',
       outputDir: 'kp_editor_output_dir',
       source: 'kp_editor_source',
+      autoSave: 'kp_editor_auto_save',
       referenceFile: 'kp_editor_reference_file',
       referencePanelW: 'kp_editor_reference_panel_w',
       referencePanelH: 'kp_editor_reference_panel_h'
@@ -191,10 +196,11 @@
     let imgElement = null;
     let scale = 1, offsetX = 0, offsetY = 0;
     let zoomLevel = 1;
-    const ZOOM_MIN = 0.2, ZOOM_MAX = 5;
+    const ZOOM_MIN = 0.2, ZOOM_MAX = 12;
     let canvasEl, ctx;
     let draggedIndex = -1;
     let selectedIndex = -1;
+    let selectedIndices = new Set();
     let filterMode = 'all';
     let currentImageIndex = 0;
     let savedImageIdSet = new Set();
@@ -203,6 +209,9 @@
     let undoStack = [];
     let redoStack = [];
     let pushedUndoThisDrag = false;
+    let isDraggingSelectionGroup = false;
+    let groupDragLastX = 0;
+    let groupDragLastY = 0;
     let isPanning = false;
     let panStartX = 0;
     let panStartY = 0;
@@ -227,9 +236,18 @@
     let resizeFromLeft = false;
     let isSwitchingRun = false;
     let pendingJumpToRangeStartOnRunSwitch = false;
+    let lastCopyBackup = null;
+    let isMarqueeSelecting = false;
+    let marqueeStartX = 0;
+    let marqueeStartY = 0;
+    let marqueeCurrentX = 0;
+    let marqueeCurrentY = 0;
+    let marqueeMoved = false;
+    let marqueeShiftMode = false;
 
     function $id(id) { return document.getElementById(id); }
     function setStatus(t) { $id('status').textContent = t; }
+    function isAutoSaveEnabled() { return !!$id('autoSaveEnabled')?.checked; }
     function saveCustomPathPrefs(jsonPath, imagePath) {
       try {
         localStorage.setItem(STORAGE_KEYS.jsonPath, jsonPath || '');
@@ -252,12 +270,13 @@
         const imagePath = localStorage.getItem(STORAGE_KEYS.imagePath) || '';
         const outputDir = localStorage.getItem(STORAGE_KEYS.outputDir) || '';
         const source = localStorage.getItem(STORAGE_KEYS.source) || '';
+        const autoSave = localStorage.getItem(STORAGE_KEYS.autoSave) || '';
         const referenceFile = localStorage.getItem(STORAGE_KEYS.referenceFile) || '';
         const referencePanelW = parseInt(localStorage.getItem(STORAGE_KEYS.referencePanelW) || '', 10);
         const referencePanelH = parseInt(localStorage.getItem(STORAGE_KEYS.referencePanelH) || '', 10);
-        return { jsonPath, imagePath, outputDir, source, referenceFile, referencePanelW, referencePanelH };
+        return { jsonPath, imagePath, outputDir, source, autoSave, referenceFile, referencePanelW, referencePanelH };
       } catch (_) {
-        return { jsonPath: '', imagePath: '', outputDir: '', source: '', referenceFile: '', referencePanelW: NaN, referencePanelH: NaN };
+        return { jsonPath: '', imagePath: '', outputDir: '', source: '', autoSave: '', referenceFile: '', referencePanelW: NaN, referencePanelH: NaN };
       }
     }
     function saveReferencePref(file) {
@@ -328,20 +347,100 @@
       const p = $id('labelPanel');
       if (idx < 0) { p.style.display = 'none'; return; }
       p.style.display = 'block';
-      $id('kpIndex').textContent = idx + ' - ' + (COCO133_NAMES[idx] || '');
+      $id('kpIndex').textContent = (idx + 1) + ' - ' + (COCO133_NAMES[idx] || '');
       const i = idx * 3;
       $id('kpCoords').innerHTML = `x: ${keypoints2d[i]?.toFixed(1) ?? '-'}  y: ${keypoints2d[i+1]?.toFixed(1) ?? '-'}  conf: ${keypoints2d[i+2]?.toFixed(3) ?? '-'}`;
     }
 
-    function runParam() { return config.run ? '?run=' + encodeURIComponent(config.run) : ''; }
+    function runParam() {
+      const q = new URLSearchParams();
+      if (config.run) q.set('run', config.run);
+      const outputDir = $id('outputDir')?.value?.trim() || '';
+      if (outputDir) q.set('output_dir', outputDir);
+      const qs = q.toString();
+      return qs ? ('?' + qs) : '';
+    }
+    function getOutputDirForApi() {
+      return ($id('outputDir')?.value?.trim() || config.default_output_absolute || '');
+    }
+    function applySavedRunMarkers(savedRuns) {
+      const runSet = new Set(savedRuns || []);
+      const sel = $id('runSelect');
+      if (!sel) return;
+      Array.from(sel.options || []).forEach(opt => {
+        if (!opt || !opt.value) return;
+        const baseLabel = opt.dataset.baseLabel || opt.value;
+        opt.dataset.baseLabel = baseLabel;
+        opt.textContent = runSet.has(opt.value) ? (baseLabel + ' ✓') : baseLabel;
+      });
+    }
+    function applySavedImageMarkers(savedImageIds) {
+      const imageSet = new Set(savedImageIds || []);
+      const list = $id('imgList');
+      if (!list) return;
+      list.querySelectorAll('.img-row').forEach(row => {
+        const label = row.querySelector('.img-label');
+        const id = (label?.textContent || '').trim();
+        row.classList.toggle('saved', !!id && imageSet.has(id));
+      });
+    }
+    function getImageRowById(imageId) {
+      const list = $id('imgList');
+      if (!list || !imageId) return null;
+      const rows = list.querySelectorAll('.img-row');
+      for (const row of rows) {
+        const label = row.querySelector('.img-label');
+        const id = (label?.textContent || '').trim();
+        if (id === imageId) return row;
+      }
+      return null;
+    }
+    function isCurrentImageEligibleForAutoSave() {
+      if (!currentImageId) return false;
+      const row = getImageRowById(currentImageId);
+      if (!row) return false;
+      const cb = row.querySelector('input[type=checkbox]');
+      if (!cb || !cb.checked) return false;
+      return row.classList.contains('saved') || row.classList.contains('active');
+    }
+    function getEligibleCheckedImageIds() {
+      const out = [];
+      const list = $id('imgList');
+      if (!list) return out;
+      list.querySelectorAll('.img-row').forEach(row => {
+        const cb = row.querySelector('input[type=checkbox]');
+        const label = row.querySelector('.img-label');
+        const id = (label?.textContent || '').trim();
+        const eligible = row.classList.contains('saved') || row.classList.contains('active');
+        if (cb && cb.checked && id && eligible) out.push(id);
+      });
+      return out;
+    }
+    async function refreshSavedStateMarkers() {
+      const outputDir = getOutputDirForApi();
+      const payload = { output_dir: outputDir, image_ids: images || [] };
+      try {
+        const r = await fetch('/api/saved_from_output', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await r.json();
+        applySavedRunMarkers(data.saved_runs || []);
+        applySavedImageMarkers(data.saved_image_ids || []);
+      } catch (_) {
+        // bỏ qua lỗi marker để không ảnh hưởng luồng chính
+      }
+    }
     async function loadRuns() {
       const r = await fetch('/api/runs');
       const data = await r.json();
       runs = data.runs || [];
       const sel = $id('runSelect');
       sel.innerHTML = '<option value="">-- Chọn run --</option>' + runs.map(r => '<option value="'+r+'">'+r+'</option>').join('');
-      markSavedStateInRunSelect();
-      sel.onchange = async () => { await switchRunSelection(sel.value, false); };
+      sel.onchange = async () => { await handleRunSelectChangeByMouse(sel.value); };
+      await refreshSavedStateMarkers();
     }
     async function loadRunsCustom() {
       const jsonParent = $id('jsonPath').value.trim();
@@ -366,8 +465,9 @@
       const sel = $id('runSelect');
       sel.innerHTML = '<option value="">-- Chọn id --</option>' + runs.map(id => '<option value="' + id + '">' + id + '</option>').join('');
       sel.value = config.run;
-      markSavedStateInRunSelect();
+      sel.onchange = async () => { await handleRunSelectChangeByMouse(sel.value); };
       markCustomAsLastSource();
+      await refreshSavedStateMarkers();
       if (!runs.length) {
         setStatus('Không tìm thấy id trong jsonPath');
         $id('imgList').innerHTML = '';
@@ -380,10 +480,10 @@
       const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
       saveOutputDirPref(outputFolder);
       applyIndexRangeSelection(false);
-      const ids = [...selectedToSave];
+      const ids = getEligibleCheckedImageIds();
       if (ids.length === 0) {
-        setStatus('Chọn ít nhất một ảnh (checkbox/range) trước khi Shift+A/D');
-        return false;
+        setStatus('Auto Save bỏ qua: cần tick checkbox ở ảnh active/saved');
+        return true;
       }
       try {
         const current_edited = {};
@@ -420,11 +520,35 @@
         return false;
       }
     }
+    async function saveCurrentForMouseSwitch() {
+      if (!isAutoSaveEnabled()) return true;
+      if (!currentImageId) return true;
+      if (!isCurrentImageEligibleForAutoSave()) {
+        setStatus('Auto Save bỏ qua: ảnh hiện tại cần được tick (active/saved)');
+        return true;
+      }
+      return await saveKeypoints();
+    }
+    async function handleRunSelectChangeByMouse(nextRun) {
+      if (!nextRun || nextRun === config.run) return;
+      const ok = await saveCurrentForMouseSwitch();
+      if (!ok) {
+        $id('runSelect').value = config.run || '';
+        return;
+      }
+      await switchRunSelection(nextRun, true);
+    }
+    async function handleImageSelectByMouse(imageId) {
+      if (!imageId || imageId === currentImageId) return;
+      const ok = await saveCurrentForMouseSwitch();
+      if (!ok) return;
+      await selectImageByMode(imageId);
+    }
     async function switchRunSelection(nextRun, skipAutosave = false) {
       if (isSwitchingRun || !nextRun || nextRun === config.run) return;
       isSwitchingRun = true;
       try {
-        if (!skipAutosave) {
+        if (!skipAutosave && isAutoSaveEnabled()) {
           const ok = await saveCurrentBeforeRunSwitch();
           if (!ok) return;
         }
@@ -510,16 +634,16 @@
         const label = document.createElement('span');
         label.className = 'img-label';
         label.textContent = id;
-        label.onclick = () => selectImage(id);
+        label.onclick = () => { handleImageSelectByMouse(id); };
         div.appendChild(cb);
         div.appendChild(label);
-        div.onclick = (e) => { if (e.target === cb) return; selectImage(id); };
+        div.onclick = (e) => { if (e.target === cb) return; handleImageSelectByMouse(id); };
         list.appendChild(div);
       });
       updateIndexRangeBounds();
       applyIndexRangeSelection(false);
       if (images.length && !currentImageId) selectImage(images[0]);
-      await refreshSavedStatusFromOutput();
+      await refreshSavedStateMarkers();
     }
     function refreshImgListCheckboxes() {
       const list = $id('imgList');
@@ -630,7 +754,9 @@
         imgElement.onload = res;
         imgElement.onerror = rej;
       });
-      const r = await fetch('/api/keypoints/' + encodeURIComponent(imageId) + runParam());
+      const r = await fetch('/api/keypoints/' + encodeURIComponent(imageId) + runParam(), {
+        cache: 'no-store'
+      });
       const data = await r.json();
       if (data.error) {
         keypointsData = null;
@@ -644,13 +770,109 @@
         setStatus('Đã tải ' + imageId);
       }
       draggedIndex = selectedIndex = -1;
+      selectedIndices.clear();
       if (!applyPendingViewStateForCurrentImage()) {
         zoomLevel = 1;
       }
       undoStack = [];
       redoStack = [];
+      lastCopyBackup = null;
       showLabelPanel(-1);
       redraw();
+    }
+    async function fetchKeypointsByMode(imageId) {
+      if (!imageId) return { error: 'Thiếu imageId' };
+      if (config.custom_mode) {
+        const r = await fetch('/api/keypoints_custom/' + encodeURIComponent(imageId), {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            json_parent: config.custom_json_parent,
+            image_parent: config.custom_image_parent || '',
+            run: config.run,
+            output_dir: ($id('outputDir').value.trim() || config.default_output_absolute || '')
+          })
+        });
+        return await r.json();
+      }
+      const r = await fetch('/api/keypoints/' + encodeURIComponent(imageId) + runParam(), {
+        cache: 'no-store'
+      });
+      return await r.json();
+    }
+    async function copyKeypointsFromPrevFrame() {
+      if (!images.length || !currentImageId) {
+        setStatus('Chưa có ảnh hiện tại');
+        return;
+      }
+      const curIdx = images.indexOf(currentImageId);
+      if (curIdx <= 0) {
+        setStatus('Không có frame trước để copy');
+        return;
+      }
+      const prevId = images[curIdx - 1];
+      try {
+        const data = await fetchKeypointsByMode(prevId);
+        if (data.error) {
+          setStatus('Không đọc được keypoints frame trước: ' + data.error);
+          return;
+        }
+        const prev2d = Array.isArray(data.keypoints_2d) ? [...data.keypoints_2d] : [];
+        if (!prev2d.length) {
+          setStatus('Frame trước không có keypoints_2d');
+          return;
+        }
+        while (prev2d.length < NUM_KEYPOINTS * 3) prev2d.push(0);
+        if (prev2d.length > NUM_KEYPOINTS * 3) prev2d.length = NUM_KEYPOINTS * 3;
+        lastCopyBackup = {
+          imageId: currentImageId,
+          keypoints2d: keypoints2d.slice(0),
+          selectedIndex
+        };
+        pushUndo();
+        const targets = selectedIndices.size ? [...selectedIndices] : [];
+        if (targets.length) {
+          targets.forEach((idx) => {
+            const j = idx * 3;
+            keypoints2d[j] = prev2d[j];
+            keypoints2d[j + 1] = prev2d[j + 1];
+            keypoints2d[j + 2] = prev2d[j + 2];
+          });
+        } else {
+          keypoints2d = prev2d;
+        }
+        keypointsData = {
+          ...(keypointsData || {}),
+          ...(data || {}),
+          image_id: currentImageId,
+          keypoints_2d: keypoints2d
+        };
+        showLabelPanel(selectedIndex >= 0 ? selectedIndex : -1);
+        redraw();
+        if (targets.length) setStatus('Đã copy ' + targets.length + ' keypoint từ frame trước: ' + prevId);
+        else setStatus('Đã copy keypoints từ frame trước: ' + prevId);
+      } catch (err) {
+        setStatus('Lỗi copy keypoints: ' + err.message);
+      }
+    }
+    function undoCopyFromPrevFrame() {
+      if (!lastCopyBackup || lastCopyBackup.imageId !== currentImageId) {
+        setStatus('Không có thao tác copy để hoàn tác');
+        return;
+      }
+      pushUndo();
+      keypoints2d = lastCopyBackup.keypoints2d.slice(0);
+      keypointsData = {
+        ...(keypointsData || {}),
+        image_id: currentImageId,
+        keypoints_2d: keypoints2d
+      };
+      selectedIndex = typeof lastCopyBackup.selectedIndex === 'number' ? lastCopyBackup.selectedIndex : -1;
+      showLabelPanel(selectedIndex >= 0 ? selectedIndex : -1);
+      redraw();
+      lastCopyBackup = null;
+      setStatus('Đã hoàn tác copy frame trước');
     }
     function imageToCanvas(x, y) {
       return { x: x * scale + offsetX, y: y * scale + offsetY };
@@ -699,9 +921,11 @@
 
       const showSkeleton = $id('showSkeleton').checked;
       const showLabels = $id('showLabels').checked;
-      const tickFrom = Math.max(0, Math.min(132, parseInt($id('tickStart').value) || 0));
-      const tickTo = Math.max(0, Math.min(132, parseInt($id('tickEnd').value) || 132));
-      const tickRangeEnabled = !(tickFrom === 0 && tickTo === 132);
+      const tickFromUi = Math.max(1, Math.min(133, parseInt($id('tickStart').value, 10) || 1));
+      const tickToUi = Math.max(1, Math.min(133, parseInt($id('tickEnd').value, 10) || 133));
+      const tickFrom = tickFromUi - 1;
+      const tickTo = tickToUi - 1;
+      const tickRangeEnabled = !(tickFromUi === 1 && tickToUi === 133);
       const { start: rangeStart, end: rangeEnd } = getFilterRange();
 
       if (showSkeleton) {
@@ -740,7 +964,7 @@
         const { x, y, conf } = getKeypointXY(i);
         if (conf <= 0) continue;
         const p = imageToCanvas(x, y);
-        const isSel = i === selectedIndex || i === draggedIndex;
+        const isSel = i === selectedIndex || i === draggedIndex || selectedIndices.has(i);
         ctx.fillStyle = isSel ? '#ff0' : (KP_COLORS[i] || '#0f0');
         ctx.beginPath();
         ctx.arc(p.x, p.y, isSel ? 8 : 5, 0, Math.PI * 2);
@@ -754,10 +978,24 @@
           ctx.font = showTick ? '11px sans-serif' : '10px sans-serif';
           ctx.strokeStyle = '#000';
           ctx.lineWidth = 2;
-          const txt = i.toString();
+          const txt = String(i + 1);
           ctx.strokeText(txt, p.x + 6, p.y - 6);
           ctx.fillText(txt, p.x + 6, p.y - 6);
         }
+      }
+      if (isMarqueeSelecting) {
+        const x = Math.min(marqueeStartX, marqueeCurrentX);
+        const y = Math.min(marqueeStartY, marqueeCurrentY);
+        const w = Math.abs(marqueeCurrentX - marqueeStartX);
+        const h = Math.abs(marqueeCurrentY - marqueeStartY);
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = 'rgba(13,110,253,0.95)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = 'rgba(13,110,253,0.12)';
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
       }
     }
     function resizeCanvas() {
@@ -899,18 +1137,52 @@
       if (e.button !== 0) return;
       const rect = canvasEl.getBoundingClientRect();
       const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
-      if (e.shiftKey && selectedIndex >= 0) {
-        const { x, y } = canvasToImage(cx, cy);
-        pushUndo();
-        setKeypointXY(selectedIndex, x, y);
-        showLabelPanel(selectedIndex);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
+        const idx = hitTest(cx, cy);
+        if (idx >= 0) {
+          const wasSelected = selectedIndices.has(idx);
+          if (wasSelected) selectedIndices.delete(idx);
+          else selectedIndices.add(idx);
+          if (selectedIndices.size) {
+            selectedIndex = wasSelected ? [...selectedIndices][selectedIndices.size - 1] : idx;
+            showLabelPanel(selectedIndex);
+            setStatus('Đã chọn ' + selectedIndices.size + ' keypoint');
+          } else {
+            selectedIndex = -1;
+            showLabelPanel(-1);
+            setStatus('Đã bỏ chọn keypoint');
+          }
+          redraw();
+        }
+        return;
+      }
+      if (e.shiftKey) {
+        isMarqueeSelecting = true;
+        marqueeShiftMode = true;
+        marqueeMoved = false;
+        marqueeStartX = cx;
+        marqueeStartY = cy;
+        marqueeCurrentX = cx;
+        marqueeCurrentY = cy;
+        canvasEl.style.cursor = 'crosshair';
         redraw();
         return;
       }
       const idx = hitTest(cx, cy);
       if (idx >= 0) {
         draggedIndex = idx;
-        selectedIndex = idx;
+        const draggingGroup = selectedIndices.size > 1 && selectedIndices.has(idx);
+        if (draggingGroup) {
+          isDraggingSelectionGroup = true;
+          const p = canvasToImage(cx, cy);
+          groupDragLastX = p.x;
+          groupDragLastY = p.y;
+          selectedIndex = idx;
+        } else {
+          isDraggingSelectionGroup = false;
+          selectedIndex = idx;
+          selectedIndices = new Set([idx]);
+        }
         pushedUndoThisDrag = false;
         canvasEl.style.cursor = 'grabbing';
         showLabelPanel(idx);
@@ -924,12 +1196,42 @@
           return;
         }
         selectedIndex = -1;
+        selectedIndices.clear();
+        isDraggingSelectionGroup = false;
         canvasEl.style.cursor = 'crosshair';
         showLabelPanel(-1);
         redraw();
       }
     }
+    function applyMarqueeSelection() {
+      const x1 = Math.min(marqueeStartX, marqueeCurrentX);
+      const x2 = Math.max(marqueeStartX, marqueeCurrentX);
+      const y1 = Math.min(marqueeStartY, marqueeCurrentY);
+      const y2 = Math.max(marqueeStartY, marqueeCurrentY);
+      const { start, end } = getFilterRange();
+      const picked = [];
+      for (let i = start; i < end; i++) {
+        const { x, y, conf } = getKeypointXY(i);
+        if (conf <= 0) continue;
+        const p = imageToCanvas(x, y);
+        if (p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2) picked.push(i);
+      }
+      selectedIndices = new Set(picked);
+      selectedIndex = picked.length ? picked[picked.length - 1] : -1;
+      showLabelPanel(selectedIndex);
+      setStatus('Đã chọn ' + picked.length + ' keypoint');
+    }
     function onPointerMove(e) {
+      if (isMarqueeSelecting) {
+        const rect = canvasEl.getBoundingClientRect();
+        marqueeCurrentX = e.clientX - rect.left;
+        marqueeCurrentY = e.clientY - rect.top;
+        if (Math.abs(marqueeCurrentX - marqueeStartX) > 2 || Math.abs(marqueeCurrentY - marqueeStartY) > 2) {
+          marqueeMoved = true;
+        }
+        redraw();
+        return;
+      }
       if (isPanning) {
         const dx = e.clientX - panStartX;
         const dy = e.clientY - panStartY;
@@ -945,13 +1247,40 @@
       if (draggedIndex >= 0) {
         if (!pushedUndoThisDrag) { pushUndo(); pushedUndoThisDrag = true; }
         const { x, y } = canvasToImage(cx, cy);
-        setKeypointXY(draggedIndex, x, y);
+        if (isDraggingSelectionGroup && selectedIndices.size > 1) {
+          const dx = x - groupDragLastX;
+          const dy = y - groupDragLastY;
+          selectedIndices.forEach((idx) => {
+            const p = getKeypointXY(idx);
+            setKeypointXY(idx, p.x + dx, p.y + dy);
+          });
+          groupDragLastX = x;
+          groupDragLastY = y;
+        } else {
+          setKeypointXY(draggedIndex, x, y);
+          selectedIndices = new Set([draggedIndex]);
+        }
         showLabelPanel(draggedIndex);
         redraw();
       }
     }
     function onPointerUp() {
+      if (isMarqueeSelecting) {
+        if (marqueeMoved) {
+          applyMarqueeSelection();
+        } else if (marqueeShiftMode && selectedIndex >= 0) {
+          const { x, y } = canvasToImage(marqueeCurrentX, marqueeCurrentY);
+          pushUndo();
+          setKeypointXY(selectedIndex, x, y);
+          selectedIndices = new Set([selectedIndex]);
+          showLabelPanel(selectedIndex);
+        }
+        isMarqueeSelecting = false;
+        marqueeShiftMode = false;
+        marqueeMoved = false;
+      }
       draggedIndex = -1;
+      isDraggingSelectionGroup = false;
       isPanning = false;
       canvasEl.style.cursor = 'crosshair';
       redraw();
@@ -983,17 +1312,37 @@
       if (config.custom_mode) return selectImageCustom(imageId);
       return selectImage(imageId);
     }
-    function goPrevFrame(step = 1) {
+    async function goPrevFrame(step = 1) {
       if (!images.length) return;
+      const nextIndex = Math.max(0, currentImageIndex - step);
+      if (nextIndex === currentImageIndex) return;
+      if (isAutoSaveEnabled()) {
+        if (isCurrentImageEligibleForAutoSave()) {
+          const saved = await saveKeypoints();
+          if (!saved) return;
+        } else {
+          setStatus('Auto Save bỏ qua: ảnh hiện tại cần được tick (active/saved)');
+        }
+      }
       pendingViewState = captureCurrentViewState();
-      currentImageIndex = Math.max(0, currentImageIndex - step);
-      selectImageByMode(images[currentImageIndex]);
+      currentImageIndex = nextIndex;
+      await selectImageByMode(images[currentImageIndex]);
     }
-    function goNextFrame(step = 1) {
+    async function goNextFrame(step = 1) {
       if (!images.length) return;
+      const nextIndex = Math.min(images.length - 1, currentImageIndex + step);
+      if (nextIndex === currentImageIndex) return;
+      if (isAutoSaveEnabled()) {
+        if (isCurrentImageEligibleForAutoSave()) {
+          const saved = await saveKeypoints();
+          if (!saved) return;
+        } else {
+          setStatus('Auto Save bỏ qua: ảnh hiện tại cần được tick (active/saved)');
+        }
+      }
       pendingViewState = captureCurrentViewState();
-      currentImageIndex = Math.min(images.length - 1, currentImageIndex + step);
-      selectImageByMode(images[currentImageIndex]);
+      currentImageIndex = nextIndex;
+      await selectImageByMode(images[currentImageIndex]);
     }
     function zoomFit() {
       zoomLevel = 1;
@@ -1021,18 +1370,29 @@
         i = ((i % n) + n) % n;
         selectedIndex = start + i;
       }
+      selectedIndices = new Set([selectedIndex]);
       showLabelPanel(selectedIndex);
       redraw();
-      setStatus('KP ' + selectedIndex);
+      setStatus('KP ' + (selectedIndex + 1));
     }
     function deleteSelectedKeypoint() {
-      if (selectedIndex < 0) return;
+      const targets = selectedIndices.size > 1 ? [...selectedIndices] : (selectedIndex >= 0 ? [selectedIndex] : []);
+      if (!targets.length) return;
       pushUndo();
-      setKeypointXY(selectedIndex, 0, 0);
-      keypoints2d[selectedIndex * 3 + 2] = 0;
+      targets.forEach((idx) => {
+        setKeypointXY(idx, 0, 0);
+        keypoints2d[idx * 3 + 2] = 0;
+      });
+      if (targets.length > 1) {
+        selectedIndex = -1;
+        selectedIndices.clear();
+      } else {
+        selectedIndex = targets[0];
+        selectedIndices = new Set([selectedIndex]);
+      }
       showLabelPanel(selectedIndex);
       redraw();
-      setStatus('Đã xóa KP ' + selectedIndex);
+      setStatus(targets.length > 1 ? ('Đã xóa ' + targets.length + ' keypoint') : ('Đã xóa KP ' + (selectedIndex + 1)));
     }
     function onWheel(e) {
       if (!imgElement || !canvasEl) return;
@@ -1051,7 +1411,7 @@
       redraw();
     }
     async function saveKeypoints() {
-      if (!currentImageId) { setStatus('Chưa chọn ảnh'); return; }
+      if (!currentImageId) { setStatus('Chưa chọn ảnh'); return false; }
       
       const outputFolder = $id('outputDir').value.trim() || config.default_output_absolute || '';
       saveOutputDirPref(outputFolder);
@@ -1076,7 +1436,8 @@
           const data = await r.json();
           if (data.error) throw new Error(data.error);
           setStatus('Đã lưu: ' + data.saved_to);
-          await refreshSavedStatusFromOutput();
+          await refreshSavedStateMarkers();
+          return true;
         } else if (config.run) {
           // Using run
           const r = await fetch('/api/keypoints/' + encodeURIComponent(currentImageId), {
@@ -1092,12 +1453,15 @@
           const data = await r.json();
           if (data.error) throw new Error(data.error);
           setStatus('Đã lưu: ' + data.saved_to);
-          await refreshSavedStatusFromOutput();
+          await refreshSavedStateMarkers();
+          return true;
         } else {
           setStatus('Chọn run hoặc nhập đường dẫn trước');
+          return false;
         }
       } catch (err) {
         setStatus('Lỗi: ' + err.message);
+        return false;
       }
     }
     async function saveSelected() {
@@ -1136,14 +1500,50 @@
         const data = await r.json();
         if (data.error) throw new Error(data.error);
         setStatus('Đã lưu ' + data.saved.length + ' ảnh → ' + data.output_dir);
-        await refreshSavedStatusFromOutput();
+        await refreshSavedStateMarkers();
       } catch (err) {
         setStatus('Lỗi: ' + err.message);
+      }
+    }
+    async function exportRunSummaryExcel() {
+      const outputDir = getOutputDirForApi();
+      saveOutputDirPref(outputDir);
+      setStatus('Đang tạo file Excel...');
+      try {
+        const qs = new URLSearchParams();
+        if (outputDir) qs.set('output_dir', outputDir);
+        if (config.custom_mode && config.custom_json_parent) {
+          qs.set('json_parent', config.custom_json_parent);
+          qs.set('image_parent', config.custom_image_parent || '');
+        }
+        const r = await fetch('/api/export_run_summary_excel?' + qs.toString(), { cache: 'no-store' });
+        if (!r.ok) {
+          let msg = 'Không thể xuất Excel';
+          try {
+            const err = await r.json();
+            if (err?.error) msg = err.error;
+          } catch (_) {}
+          throw new Error(msg);
+        }
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'run_summary.xlsx';
+        document.body.appendChild(a);
+        a.click();
+        URL.revokeObjectURL(a.href);
+        a.remove();
+        setStatus('Đã xuất file Excel thống kê run');
+      } catch (err) {
+        setStatus('Lỗi xuất Excel: ' + err.message);
       }
     }
     $id('btnSave').onclick = saveKeypoints;
     $id('btnSaveTop').onclick = saveKeypoints;
     $id('btnSaveSelected').onclick = saveSelected;
+    $id('btnExportRunExcel').onclick = exportRunSummaryExcel;
+    $id('btnCopyPrevKeypoints').onclick = copyKeypointsFromPrevFrame;
+    $id('btnUndoCopyPrev').onclick = undoCopyFromPrevFrame;
     $id('btnSelectAll').onclick = () => {
       images.forEach(id => selectedToSave.add(id));
       refreshImgListCheckboxes();
@@ -1172,11 +1572,14 @@
     };
     $id('outputDir').onchange = async () => {
       saveOutputDirPref($id('outputDir').value.trim());
-      await refreshSavedStatusFromOutput();
+      await refreshSavedStateMarkers();
     };
     $id('outputDir').onblur = async () => {
       saveOutputDirPref($id('outputDir').value.trim());
-      await refreshSavedStatusFromOutput();
+      await refreshSavedStateMarkers();
+    };
+    $id('autoSaveEnabled').onchange = () => {
+      try { localStorage.setItem(STORAGE_KEYS.autoSave, $id('autoSaveEnabled').checked ? '1' : '0'); } catch (_) {}
     };
     $id('showSkeleton').onchange = redraw;
     $id('showLabels').onchange = redraw;
@@ -1225,6 +1628,15 @@
       const key = e.key.toLowerCase();
       if (e.ctrlKey && key === 'z') { e.preventDefault(); undo(); return; }
       if (e.ctrlKey && key === 'y') { e.preventDefault(); redo(); return; }
+      if (key === 'escape') {
+        e.preventDefault();
+        selectedIndex = -1;
+        selectedIndices.clear();
+        showLabelPanel(-1);
+        redraw();
+        setStatus('Đã bỏ chọn tất cả keypoint');
+        return;
+      }
       if (key === 'backspace') { e.preventDefault(); deleteSelectedKeypoint(); return; }
       if (key === 'tab') { e.preventDefault(); selectPrevNextKeypoint(e.shiftKey ? -1 : 1); return; }
       if (key === 'b') { e.preventDefault(); $id('showSkeleton').checked = !$id('showSkeleton').checked; redraw(); return; }
@@ -1237,10 +1649,11 @@
       }
       if (key === 'r') { e.preventDefault(); referenceExpanded = !referenceExpanded; toggleReferencePanel(); return; }
       if (key === 'm') { e.preventDefault(); cycleFilter(); return; }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && key === 'c') { e.preventDefault(); await copyKeypointsFromPrevFrame(); return; }
       if (key === 'f') { e.preventDefault(); zoomFit(); return; }
       if (key === 'z') { e.preventDefault(); zoomInOut(e.shiftKey ? -1 : 1); return; }
-      if (key === 'a') { e.preventDefault(); if (e.shiftKey) await switchRunBy(-1); else goPrevFrame(1); return; }
-      if (key === 'd') { e.preventDefault(); if (e.shiftKey) await switchRunBy(1); else goNextFrame(1); return; }
+      if (key === 'a') { e.preventDefault(); if (e.shiftKey) await switchRunBy(-1); else await goPrevFrame(1); return; }
+      if (key === 'd') { e.preventDefault(); if (e.shiftKey) await switchRunBy(1); else await goNextFrame(1); return; }
       if (key === 'home') { e.preventDefault(); if (images.length) { currentImageIndex = 0; selectImageByMode(images[0]); } return; }
       if (key === 'end') { e.preventDefault(); if (images.length) { currentImageIndex = images.length - 1; selectImageByMode(images[images.length - 1]); } return; }
     });
@@ -1310,17 +1723,17 @@
         const label = document.createElement('span');
         label.className = 'img-label';
         label.textContent = id;
-        label.onclick = () => selectImageCustom(id);
+        label.onclick = () => { handleImageSelectByMouse(id); };
         div.appendChild(cb);
         div.appendChild(label);
-        div.onclick = (e) => { if (e.target === cb) return; selectImageCustom(id); };
+        div.onclick = (e) => { if (e.target === cb) return; handleImageSelectByMouse(id); };
         list.appendChild(div);
       });
       updateIndexRangeBounds();
       applyIndexRangeSelection(false);
       if (images.length && !currentImageId) selectImageCustom(images[0]);
       setStatus('Đã tải ' + images.length + ' ảnh');
-      await refreshSavedStatusFromOutput();
+      await refreshSavedStateMarkers();
     }
 
     async function selectImageCustom(imageId) {
@@ -1342,11 +1755,13 @@
       });
       const r = await fetch('/api/keypoints_custom/' + encodeURIComponent(imageId), {
         method: 'POST',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           json_parent: config.custom_json_parent,
           image_parent: config.custom_image_parent || '',
-          run: config.run
+          run: config.run,
+          output_dir: ($id('outputDir').value.trim() || config.default_output_absolute || '')
         })
       });
       const data = await r.json();
@@ -1362,11 +1777,13 @@
         setStatus('Đã tải ' + imageId);
       }
       draggedIndex = selectedIndex = -1;
+      selectedIndices.clear();
       if (!applyPendingViewStateForCurrentImage()) {
         zoomLevel = 1;
       }
       undoStack = [];
       redoStack = [];
+      lastCopyBackup = null;
       showLabelPanel(-1);
       redraw();
     }
@@ -1376,6 +1793,7 @@
       if (saved.jsonPath) $id('jsonPath').value = saved.jsonPath;
       if (saved.imagePath) $id('imagePath').value = saved.imagePath;
       if (saved.outputDir) $id('outputDir').value = saved.outputDir;
+      $id('autoSaveEnabled').checked = saved.autoSave === '1';
       selectReferenceByFile(saved.referenceFile);
       if (!Number.isNaN(saved.referencePanelW) && !Number.isNaN(saved.referencePanelH)) {
         referencePanelWidth = saved.referencePanelW;
