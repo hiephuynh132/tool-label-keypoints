@@ -1,6 +1,28 @@
 # Tool Label Keypoints (COCO WholeBody 133)
 
+## Thêm lại điểm (cập nhật 2026-12-17)
+
+1. Mở frame cần sửa, nhập **ID điểm 1–133** ở thanh công cụ.
+2. Bấm **Thêm lại điểm**, sau đó click vị trí cần đặt trên ảnh.
+3. Nếu ID đã có (`confidence > 0`), tool báo trùng và không tạo/ghi đè điểm, kể cả khi điểm bị ẩn bởi filter.
+4. Chỉ ID bị xóa/mất (`confidence <= 0`) được khôi phục; confidence mới là 1. Số lượng slot vẫn giữ 133.
+5. Bấm **Hủy thêm điểm** hoặc `Esc` để hủy. Có thể `Ctrl+Z/Y` để undo/redo, rồi bấm **Lưu** để lưu kết quả.
+
+Kiểm tra trùng theo **ID keypoint**. Hai khớp khác ID có thể trùng vị trí do che khuất; tool không chặn trường hợp này.
+
+Bản trong `github/tool-label-keypoints` tự dùng lại `total_data_labeled` của thư mục tool cũ nếu chưa có dữ liệu tại checkout. Có thể đặt biến môi trường `VSL_LABEL_DATA_ROOT` trỏ tới thư mục chứa `total_data_labeled`. Luồng chọn thư mục lưu nhãn mới trong `<thư mục dữ liệu>_labeled` cùng cấp.
+
 Web tool để xem/chỉnh sửa keypoints COCO 133 trên ảnh hoặc video frame, rồi lưu lại JSON + ảnh đã dùng.
+
+## Luồng label theo thư mục
+
+1. Bấm **Chọn thư mục dữ liệu…** để mở hộp chọn thư mục trên máy chạy tool; hoặc nhập/dán đường dẫn. Tool tự nạp sau khi ngừng nhập 0,8 giây, khi rời ô nhập hoặc nhấn Enter; không cần nút nạp riêng.
+2. Chọn thư mục có `label/image`, có các thư mục video `<video>/keypoints_coco133` + `<video>/images`, hoặc một video có `keypoints_coco133/images`.
+3. Tool tự tạo thư mục **`<thư mục dữ liệu>_labeled` cùng cấp**, gồm `label` và `image`. Mở lại cùng nguồn sẽ tiếp tục dùng thư mục kết quả đó; nhãn nguồn được giữ nguyên.
+4. Mỗi video mặc định tick khoảng **20%–80%** của danh sách frame đã sắp xếp, mở ở đầu khoảng. Ví dụ 100 frame: index **20–79** (index bắt đầu từ 0). Phím A/D di chuyển trong khoảng này. Có thể sửa khoảng hoặc bỏ tick để di chuyển toàn bộ video.
+5. Chỉnh điểm rồi bấm **Lưu ảnh hiện tại** hoặc **Lưu các ảnh đã chọn**.
+
+Khi mở lại trang, tool tự khôi phục phiên làm việc trong cùng trình duyệt: nguồn dữ liệu, nơi lưu, video/frame, khoảng index, các frame đã tick, Auto Save, bộ lọc, tùy chọn hiển thị và vị trí/zoom ảnh. Lần đầu mở, tool chờ chọn thư mục. Chỉnh sửa keypoint cần bấm Lưu hoặc bật Auto Save; trạng thái phiên không thay thế lưu nhãn.
 
 ## 1) Cài đặt
 
@@ -27,38 +49,28 @@ python edit_keypoints_app.py
 Mở trình duyệt tại:
 - `http://127.0.0.1:5050`
 
+## Product tour trong giao diện
+
+Tour hướng dẫn tự mở một lần ở lần truy cập đầu tiên. Có thể mở lại bất kỳ lúc nào bằng nút **? Hướng dẫn sử dụng** ở đầu thanh bên trái.
+
+Tour gồm 7 bước: chọn thư mục dữ liệu, chọn frame, chỉnh keypoint, dùng bộ lọc hiển thị, đối chiếu ảnh mẫu, chọn thư mục output, và lưu nhãn. Dùng các nút **Trước / Tiếp / Bỏ qua**, hoặc các phím `← / → / Enter / Esc`.
+
+Trạng thái đã xem được lưu trong trình duyệt bằng localStorage key `kp_editor_product_tour_seen_v1`; tour không cần thư viện JavaScript ngoài.
+
 ## 3) Cấu trúc dữ liệu hỗ trợ
 
-## A. Run mode (mặc định)
-Tool đọc từ:
-- `data/outputs_json/<run>/keypoints_coco133`
-- `data/images`
+Chọn một thư mục dữ liệu theo một trong các cấu trúc:
 
-## B. Custom mode (nhập path trên UI)
-### [BẮT BUỘC] `JSON` là parent folder
-Ví dụ:
-- `D:\...\outputs_json`
+- `<data>/<id>/keypoints_coco133` và `<data>/<id>/images`.
+- `<data>/keypoints_coco133` và `<data>/images` cho một video.
+- `<data>/label` và `<data>/image` cho bộ nhãn cần rà soát.
 
-Tool tự suy ra keypoints theo run/id:
-- `<jsonPath>/<id>/keypoints_coco133`
-
-### `Ảnh` là optional
-1) Để trống: dùng ảnh từ
-- `<jsonPath>/<id>/images`
-
-2) Nhập folder ảnh/video:
-- Nếu có file `<imagePath>/<id>.mp4` thì dùng video theo frame
-- Nếu không có mp4 thì fallback ảnh tĩnh `<imagePath>/<id>/...`
-
-3) Nhập mp4 trực tiếp hoặc template:
-- `D:/videos/D0001B.mp4`
-- `D:/videos/<id>.mp4`
+Ảnh và JSON cần khớp tên frame, ví dụ `D0001B_1.png` và `D0001B_1_keypoints_coco133.json`.
 
 ## 4) Quy trình sử dụng nhanh (user flow)
 
 ### [BẮT BUỘC] Bước 1: Chọn nguồn dữ liệu
-- Run mode: chọn `Run` ở dropdown bên trái.
-- Custom mode: nhập `JSON` (bắt buộc), `Ảnh` (optional), bấm `Tải`.
+- Chọn hoặc nhập thư mục dữ liệu. Tool tự nạp danh sách ID và frame; sau đó chọn video bên trái.
 
 ### [BẮT BUỘC] Bước 2: Chọn ảnh để chỉnh
 - Click tên ảnh trong danh sách.
@@ -69,7 +81,7 @@ Tool tự suy ra keypoints theo run/id:
 - `Backspace` xóa point đang chọn.
 
 ### [BẮT BUỘC] Bước 4: Chọn thư mục output
-- Điền `outputDir` (đường dẫn tuyệt đối).
+- Tool tự tạo `<thư mục dữ liệu>_labeled` cùng cấp. Có thể đổi `outputDir` nếu cần.
 - Tool sẽ tạo:
   - `outputDir/label` (JSON)
   - `outputDir/image` (ảnh tương ứng)
@@ -91,6 +103,8 @@ Khi bật `useIndexRange`:
 
 ## 6) Hotkeys
 
+Bấm **Phím tắt (hotkey)** ngay dưới **Hướng dẫn sử dụng** để mở/thu danh sách phím tắt.
+
 - `A / D`: ảnh trước / sau
 - `Shift + A / Shift + D`: id(run) trước / sau
   - Trước khi đổi id sẽ autosave theo logic `Lưu các ảnh đã chọn`
@@ -98,7 +112,7 @@ Khi bật `useIndexRange`:
 - `Tab / Shift+Tab`: keypoint tiếp / trước
 - `B`: bật/tắt skeleton
 - `K`: bật/tắt ID
-- `M`: đổi filter (`all/body/face/hand`)
+- `M`: đổi filter (`all/body/face/left_hand/right_hand`)
 - `R`: bật/tắt panel ảnh mẫu nổi
 - `Z / Shift+Z`: zoom in / out
 - `F`: fit
@@ -109,38 +123,21 @@ Khi bật `useIndexRange`:
 ## 7) Ảnh mẫu tham chiếu (bubble bên phải)
 
 - Bubble có thể kéo.
-- `◀ / ▶` đổi ảnh mẫu (`hand/body/face/feet`).
+- `◀ / ▶` đổi ảnh mẫu (`left_hand/right_hand/body/face/feet`).
 - Có thể resize panel ảnh mẫu ở 2 góc dưới.
 
 Các file ảnh mẫu nên đặt cạnh `edit_keypoints_app.py`:
-- `hand.jpg`, `body.jpg`, `face.jpg`, `feet.jpg`
+- `left_hand.jpg`, `right_hand.jpg`, `body.jpg`, `face.jpg`, `feet.jpg`
 
 ## 8) Dữ liệu được nhớ lại sau khi reload
 
-Tool lưu qua localStorage:
-- `jsonPath`
-- `imagePath`
-- `outputDir`
-- nguồn đang dùng (run/custom)
-- ảnh mẫu và kích thước panel mẫu
+Tool nhớ thư mục dữ liệu/nơi lưu, video/frame, frame đã tick, khoảng index, Auto Save, bộ lọc và tùy chọn hiển thị, ảnh tham chiếu, vị trí/zoom ảnh trong cùng trình duyệt. Nhãn cần được lưu bằng nút Lưu hoặc Auto Save.
 
-## 9) Ghi chú quan trọng về video frame index
+## 9) Troubleshooting
 
-Khi dùng mp4, tool map frame từ hậu tố index trong tên ảnh/keypoint (vd `_123`).
-Có auto-detect offset:
-- Nếu keypoints có index bắt đầu từ `0` -> offset `0`
-- Nếu không có `0` nhưng bắt đầu từ `1` -> offset `-1` (tức `_1` -> frame 0)
+1) Không nạp được dữ liệu hoặc thiếu ảnh khi lưu:
+- Kiểm tra cấu trúc thư mục ở trên và tên ảnh khớp JSON.
+- Chọn các frame cần lưu bằng checkbox hoặc khoảng index.
 
-## 10) Troubleshooting
-
-1) Bấm lưu chỉ ra JSON, không có ảnh
-- Kiểm tra `imagePath`/video path đúng chưa.
-- Kiểm tra file ảnh hoặc `<id>.mp4` có tồn tại.
-- Với custom batch, đảm bảo có ảnh được chọn (checkbox/range).
-
-2) Video không hiện frame
-- Cài `opencv-python`.
-- Kiểm tra tên `id` khớp file `<id>.mp4`.
-
-3) Đổi code xong chưa thấy cập nhật
-- Restart server `python edit_keypoints_app.py`.
+2) Đổi code xong chưa thấy cập nhật:
+- Restart server `python edit_keypoints_app.py` và tải lại trang.

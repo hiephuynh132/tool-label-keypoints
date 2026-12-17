@@ -1,3 +1,10 @@
 output
 __pycache__
 *.pyc
+vsl_keypoints_reverified
+data_sample_labeled
+# Local sample data: 1,422 files, approximately 170 MB
+/data_sample/
+
+# Legacy manifest containing machine-specific paths
+/usable_keypoint_labeled_videos.json

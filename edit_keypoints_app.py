@@ -15,21 +15,66 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 
 # Thư mục gốc (path tuyệt đối)
 APP_BASE = os.path.abspath(Path(__file__).parent)
-# Thư mục chứa mọi run (D0001B, D0002, ...)
-OUTPUTS_JSON_BASE = os.path.join(APP_BASE, "data", "outputs_json")
-# OUTPUTS_JSON_BASE = r"D:\H\6Master\1.HKI\3.DoAnMonHoc\6.Mediapipe\data_processed\final_results\outputs_json"
-# Thư mục ảnh dùng chung cho mọi run
-IMAGES_DIR = os.path.join(APP_BASE, "data", "images")
-# IMAGES_DIR = r"D:\H\6Master\1.HKI\3.DoAnMonHoc\6.Mediapipe\data_processed\final_results\outputs_json\D0001B\images"
-# Folder lưu mặc định (path tuyệt đối). Bên trong có 2 folder: image, label
-DEFAULT_OUTPUT_ABSOLUTE = os.path.join(APP_BASE, "edited_keypoints")
+# Cấu hình VSL hiện tại. Manifest chỉ chứa video B + không hậu tố đã qua kiểm tra.
+VSL_MANIFEST_PATH = os.path.join(APP_BASE, "usable_keypoint_labeled_videos.json")
+VSL_DATA_ROOT = os.environ.get("VSL_LABEL_DATA_ROOT", APP_BASE)
+# The GitHub checkout reuses the existing annotation data without copying it.
+LEGACY_DATA_ROOT = r"D:\H\6Master\1.HKI\3.DoAnMonHoc\9.LabelKeypoint\tool-label-keypoints"
+if (not os.path.isdir(os.path.join(VSL_DATA_ROOT, "total_data_labeled"))
+        and "VSL_LABEL_DATA_ROOT" not in os.environ
+        and os.path.isdir(os.path.join(LEGACY_DATA_ROOT, "total_data_labeled"))):
+    VSL_DATA_ROOT = LEGACY_DATA_ROOT
+VSL_LABEL_DIR = os.path.join(VSL_DATA_ROOT, "total_data_labeled", "label")
+VSL_IMAGE_DIR = os.path.join(VSL_DATA_ROOT, "total_data_labeled", "image")
+VSL_VIDEO_ROOT = r"D:\H\6Master\1.HKI\3.DoAnMonHoc\1.Data\signlanguage_data"
+
+# Prediction root cũ vẫn được giữ cho custom mode hoặc mở rộng tập nhãn.
+OUTPUTS_JSON_BASE = (
+    r"D:\H\6Master\1.HKI\3.DoAnMonHoc\6.Mediapipe"
+    r"\data_processed\final_results\outputs_json"
+)
+IMAGES_DIR = VSL_IMAGE_DIR
+
+# Lưu nhãn rà soát sang thư mục riêng để không ghi đè 599 nhãn gốc.
+DEFAULT_OUTPUT_ABSOLUTE = os.path.join(APP_BASE, "vsl_keypoints_reverified")
 # Ảnh tham chiếu đối chiếu keypoints (bên cạnh canvas)
-REFERENCE_IMAGE_NAME = "hand.jpg"
+REFERENCE_IMAGE_NAME = "left_hand.jpg"
 OUTPUT_SUBDIR_IMAGE = "image"
 OUTPUT_SUBDIR_LABEL = "label"
 KEYPOINTS_SUFFIX = "_keypoints_coco133.json"
 
 app = Flask(__name__, static_folder=None)
+
+
+def _load_vsl_manifest():
+    """Đọc manifest VSL hiện tại và lập chỉ mục theo video_id."""
+    if not os.path.isfile(VSL_MANIFEST_PATH):
+        return {}, f"VSL manifest not found: {VSL_MANIFEST_PATH}"
+    try:
+        with open(VSL_MANIFEST_PATH, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        rows = payload.get("usable_videos") or []
+        index = {
+            str(row["video_id"]): row
+            for row in rows
+            if isinstance(row, dict) and row.get("video_id")
+        }
+        return index, None
+    except Exception as exc:
+        return {}, f"Cannot read VSL manifest: {exc}"
+
+
+def _vsl_run_details(row):
+    return {
+        "video_id": row.get("video_id"),
+        "word": row.get("word"),
+        "signer_id": row.get("signer_id"),
+        "region": row.get("region"),
+        "labeled_frame_count": row.get("labeled_frame_count", 0),
+        "corrected_frame_count": row.get("corrected_frame_count", 0),
+        "source_video_path": row.get("source_video_path"),
+        "benchmark_role": row.get("benchmark_role"),
+    }
 
 
 @app.after_request
@@ -42,7 +87,10 @@ def _disable_api_cache(resp):
 
 
 def get_run_dirs(run):
-    """Trả về (keypoints_dir, images_dir) cho run đã chọn. Ảnh lấy từ data/images chung."""
+    """Trả về label/image của VSL hiện tại; fallback về prediction root cũ."""
+    manifest, _ = _load_vsl_manifest()
+    if run in manifest:
+        return VSL_LABEL_DIR, VSL_IMAGE_DIR
     base = os.path.join(OUTPUTS_JSON_BASE, run)
     return (
         os.path.join(base, "keypoints_coco133"),
@@ -73,6 +121,12 @@ def _resolve_custom_dirs(json_parent: str, image_parent: str, run: str):
     if not run:
         return None, None, None, "Thiếu run (id)"
     keypoints_dir = os.path.join(json_parent, run, "keypoints_coco133")
+    flat_label = os.path.join(json_parent, "label")
+    single_run = os.path.join(json_parent, "keypoints_coco133")
+    if os.path.isdir(flat_label):
+        return os.path.abspath(flat_label), os.path.abspath(os.path.join(json_parent, "image")), "", None
+    if os.path.isdir(single_run):
+        keypoints_dir = single_run
     video_path = ""
     images_dir = ""
     if image_parent:
@@ -94,7 +148,7 @@ def _resolve_custom_dirs(json_parent: str, image_parent: str, run: str):
                 # fallback cho mode ảnh thư mục nếu người dùng vẫn muốn dùng ảnh tĩnh
                 images_dir = os.path.join(image_parent, run)
     else:
-        images_dir = os.path.join(json_parent, run, "images")
+        images_dir = os.path.join(json_parent, "images") if os.path.isdir(single_run) else os.path.join(json_parent, run, "images")
     return (
         os.path.abspath(keypoints_dir),
         os.path.abspath(images_dir) if images_dir else "",
@@ -196,16 +250,16 @@ def _is_image_filename(name: str) -> bool:
 
 def _count_total_images_by_run_default_image_dir():
     totals = {}
-    runs = []
-    if not os.path.isdir(OUTPUTS_JSON_BASE):
-        return totals
-    for name in sorted(os.listdir(OUTPUTS_JSON_BASE)):
-        path = os.path.join(OUTPUTS_JSON_BASE, name)
-        if not os.path.isdir(path):
-            continue
-        kp_dir = os.path.join(path, "keypoints_coco133")
-        if os.path.isdir(kp_dir):
-            runs.append(name)
+    manifest, _ = _load_vsl_manifest()
+    runs = sorted(manifest)
+    if not runs and os.path.isdir(OUTPUTS_JSON_BASE):
+        for name in sorted(os.listdir(OUTPUTS_JSON_BASE)):
+            path = os.path.join(OUTPUTS_JSON_BASE, name)
+            if not os.path.isdir(path):
+                continue
+            kp_dir = os.path.join(path, "keypoints_coco133")
+            if os.path.isdir(kp_dir):
+                runs.append(name)
     if not os.path.isdir(IMAGES_DIR):
         for run in runs:
             totals[run] = 0
@@ -291,6 +345,8 @@ def api_reference_image():
     """Ảnh tham chiếu để đối chiếu KP (COCO 133)."""
     requested = request.args.get("name", "").strip()
     filename = os.path.basename(requested) if requested else REFERENCE_IMAGE_NAME
+    if filename.lower() == "hand.jpg":
+        filename = "left_hand.jpg"
     path = os.path.join(APP_BASE, filename)
     if not os.path.isfile(path):
         return jsonify({"error": f"Reference image not found: {filename}"}), 404
@@ -299,9 +355,21 @@ def api_reference_image():
 
 @app.route("/api/runs")
 def api_runs():
-    """Liệt kê tất cả run trong outputs_json (có cả keypoints_coco133 và images)."""
+    """Liệt kê 16 video B + không hậu tố trong manifest VSL hiện tại."""
+    manifest, manifest_error = _load_vsl_manifest()
+    if manifest:
+        runs = sorted(manifest)
+        return jsonify({
+            "runs": runs,
+            "run_details": {run: _vsl_run_details(manifest[run]) for run in runs},
+            "mode": "vsl_current",
+            "manifest": VSL_MANIFEST_PATH,
+            "labels": VSL_LABEL_DIR,
+            "images": VSL_IMAGE_DIR,
+            "output": DEFAULT_OUTPUT_ABSOLUTE,
+        })
     if not os.path.isdir(OUTPUTS_JSON_BASE):
-        return jsonify({"runs": [], "base": OUTPUTS_JSON_BASE})
+        return jsonify({"runs": [], "base": OUTPUTS_JSON_BASE, "error": manifest_error})
     runs = []
     for name in sorted(os.listdir(OUTPUTS_JSON_BASE)):
         path = os.path.join(OUTPUTS_JSON_BASE, name)
@@ -310,7 +378,7 @@ def api_runs():
         kp_dir = os.path.join(path, "keypoints_coco133")
         if os.path.isdir(kp_dir):
             runs.append(name)
-    return jsonify({"runs": runs, "base": OUTPUTS_JSON_BASE})
+    return jsonify({"runs": runs, "base": OUTPUTS_JSON_BASE, "mode": "legacy_predictions", "error": manifest_error})
 
 
 @app.route("/api/config")
@@ -318,13 +386,21 @@ def api_config():
     run = request.args.get("run")
     if run:
         kp_dir, img_dir = get_run_dirs(run)
-        return jsonify({
+        config = {
             "run": run,
             "keypoints_dir": os.path.abspath(kp_dir),
             "images_dir": os.path.abspath(img_dir),
             "output_dir": DEFAULT_OUTPUT_ABSOLUTE,
             "default_output_absolute": DEFAULT_OUTPUT_ABSOLUTE,
-        })
+        }
+        manifest, _ = _load_vsl_manifest()
+        if run in manifest:
+            config.update({
+                "mode": "vsl_current",
+                "vsl": _vsl_run_details(manifest[run]),
+                "manifest_path": VSL_MANIFEST_PATH,
+            })
+        return jsonify(config)
     kp_dir, img_dir, out_dir = get_dirs()
     return jsonify({
         "keypoints_dir": kp_dir,
@@ -674,10 +750,56 @@ def api_images_custom():
     try:
         files = [f for f in os.listdir(
             images_dir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+        if os.path.isdir(os.path.join(json_parent, "label")):
+            files = [f for f in files if f.startswith(run + "_")]
         files = sorted(files, key=lambda x: (len(x), x))
         return jsonify({"images": files})
     except Exception as e:
         return jsonify({"error": str(e), "images": []}), 500
+
+
+def _discover_data_runs(data_dir):
+    if os.path.isdir(os.path.join(data_dir, "label")) and os.path.isdir(os.path.join(data_dir, "image")):
+        return sorted({run for name in os.listdir(os.path.join(data_dir, "label"))
+                       if (run := _extract_run_from_label_filename(name))})
+    if os.path.isdir(os.path.join(data_dir, "keypoints_coco133")):
+        return [os.path.basename(os.path.normpath(data_dir))]
+    return sorted(name for name in os.listdir(data_dir)
+                  if os.path.isdir(os.path.join(data_dir, name, "keypoints_coco133")))
+
+
+@app.route("/api/open_data_folder", methods=["POST"])
+def api_open_data_folder():
+    body = request.get_json() or {}
+    data_dir = (body.get("data_dir") or "").strip()
+    if body.get("browse"):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            try:
+                data_dir = filedialog.askdirectory(parent=root, title="Chọn thư mục chứa dữ liệu keypoint")
+            finally:
+                root.destroy()
+        except Exception as exc:
+            return jsonify({"error": f"Không mở được hộp chọn thư mục. Hãy nhập đường dẫn: {exc}"}), 400
+        if not data_dir:
+            return jsonify({"cancelled": True})
+    if not data_dir or not os.path.isdir(data_dir):
+        return jsonify({"error": "Thư mục dữ liệu không tồn tại"}), 400
+    data_dir = os.path.abspath(data_dir)
+    runs = _discover_data_runs(data_dir)
+    if not runs:
+        return jsonify({"error": "Không tìm thấy dữ liệu. Chọn thư mục chứa label/image hoặc các video có keypoints_coco133/images."}), 400
+    output_dir = data_dir + "_labeled"
+    try:
+        for subdir in (OUTPUT_SUBDIR_LABEL, OUTPUT_SUBDIR_IMAGE):
+            os.makedirs(os.path.join(output_dir, subdir), exist_ok=True)
+    except OSError as exc:
+        return jsonify({"error": f"Không tạo được thư mục lưu: {exc}"}), 400
+    return jsonify({"data_dir": data_dir, "output_dir": output_dir, "runs": runs})
 
 
 @app.route("/api/runs_custom", methods=["POST"])
@@ -687,14 +809,7 @@ def api_runs_custom():
     json_parent = body.get("json_parent", "").strip()
     if not json_parent or not os.path.isdir(json_parent):
         return jsonify({"error": f"json_parent not found: {json_parent}", "runs": []}), 404
-    runs = []
-    for name in sorted(os.listdir(json_parent)):
-        path = os.path.join(json_parent, name)
-        if not os.path.isdir(path):
-            continue
-        kp_dir = os.path.join(path, "keypoints_coco133")
-        if os.path.isdir(kp_dir):
-            runs.append(name)
+    runs = _discover_data_runs(json_parent)
     return jsonify({"runs": runs, "json_parent": os.path.abspath(json_parent)})
 
 
